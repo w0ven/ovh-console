@@ -178,6 +178,15 @@ func (db *DB) migrate() error {
 			return err
 		}
 	}
+	if err := db.addColumnIfMissing("order_watch_accounts", "account_fp", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := db.addColumnIfMissing("order_watch_orders", "followup_seeded", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+		return err
+	}
+	if err := db.addColumnIfMissing("order_watch_orders", "pending_notice", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if err := db.addColumnIfMissing("vps_subscriptions", "auto_order_account_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}

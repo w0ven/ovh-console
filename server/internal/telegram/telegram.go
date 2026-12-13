@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -90,6 +91,16 @@ func VerifyConfig(state *app.State) (bool, string) {
 }
 
 func SendMessage(state *app.State, message string, replyMarkup map[string]interface{}) bool {
+	return SendMessageWithContext(context.Background(), state, message, replyMarkup)
+}
+
+func SendMessageWithContext(ctx context.Context, state *app.State, message string, replyMarkup map[string]interface{}) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return false
+	}
 	cfg := state.Config.Get()
 	if cfg.TgToken == "" {
 		state.Logger.Warn("Telegram消息未发送: Bot Token未在config中设置", "")
@@ -117,7 +128,10 @@ func SendMessage(state *app.State, message string, replyMarkup map[string]interf
 		payload["reply_markup"] = replyMarkup
 	}
 
-	if _, err := call(state, cfg.TgToken, "sendMessage", payload, 10*time.Second); err != nil {
+	if _, err := callWithContext(ctx, state, cfg.TgToken, "sendMessage", payload, 10*time.Second); err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
 		// 这里必须是 Error:补货通知发不出去 = 用户错过这一波货,
 		// 而他不会知道曾经有过货
 		state.Logger.Error("发送 Telegram 消息失败: "+err.Error(), "telegram")

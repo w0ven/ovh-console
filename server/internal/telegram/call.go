@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -69,11 +70,18 @@ type apiResult struct {
 //
 // 返回的 error 已经是可以直接记日志的中文描述。
 func call(state *app.State, token, method string, payload interface{}, timeout time.Duration) (*apiResult, error) {
+	return callWithContext(context.Background(), state, token, method, payload, timeout)
+}
+
+func callWithContext(ctx context.Context, state *app.State, token, method string, payload interface{}, timeout time.Duration) (*apiResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("构造请求失败: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost,
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		"https://api.telegram.org/bot"+token+"/"+method, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("构造请求失败: %s", scrub(err.Error()))

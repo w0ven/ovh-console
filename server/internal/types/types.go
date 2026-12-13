@@ -19,6 +19,13 @@ type Config struct {
 	// 补货监控的全部价值就是"有货那一刻你能收到消息",单通道意味着 Telegram 一挂就全盲。
 	NotifyWebhookURL string `json:"notifyWebhookUrl,omitempty"`
 
+	// NotifyOrderUpdates 是否推送订单状态与交付进度变化(默认关闭;nil 视为 false)。
+	// 默认关:升级后不该突然多出一整类消息,用户在设置里自己打开。
+	NotifyOrderUpdates *bool `json:"notifyOrderUpdates,omitempty"`
+	// NotifyOrderExpiry 订单更新推送里是否包含「过期未付款」(默认关闭)。
+	// 抢购常常留下不打算付的单,EU 15 分钟就过期,逐单提醒只会刷屏;队列页已有待付款倒计时。
+	NotifyOrderExpiry *bool `json:"notifyOrderExpiry,omitempty"`
+
 	// DefaultRetryInterval 新建抢购任务的默认重试间隔(秒)。
 	// 网页弹窗、TG /buy、上架通知里的一键下单按钮不显式指定时都用它。
 	// 以前四条入队路径各写各的(30 / 30 / 30,前端弹窗还显示 60),用户既改不了也对不上。
@@ -76,6 +83,36 @@ func ClampRetryInterval(v, fallback int) int {
 		return MaxRetryInterval
 	}
 	return v
+}
+
+// OrderUpdateNotifyEnabled 返回是否开启订单更新推送；未显式配置（nil）时关闭。
+func (c Config) OrderUpdateNotifyEnabled() bool {
+	return c.NotifyOrderUpdates != nil && *c.NotifyOrderUpdates
+}
+
+// OrderExpiryNotifyEnabled 订单更新推送是否包含过期未付款提醒;未显式配置时关闭。
+func (c Config) OrderExpiryNotifyEnabled() bool {
+	return c.NotifyOrderExpiry != nil && *c.NotifyOrderExpiry
+}
+
+// ShouldAdvanceOrderStatus 判断新的 OVH 订单原始状态在状态机语义上是否允许写入：
+//  1. 空串不覆盖；"unknown" 仅在历史尚无任何状态时填充，绝不覆盖已有明确状态；
+//  2. 已达终态（delivered / cancelled）绝不回退；
+//  3. 非终态之间的真实业务流转（如 delivering ↔ documentsRequested）全部放行，
+//     网络乱序慢响应由 app.State.TryApplyHistoryOrderStatusLocked 的请求发起观察代次（readSeq）拦截。
+func ShouldAdvanceOrderStatus(current, incoming string) bool {
+	cur := strings.TrimSpace(current)
+	inc := strings.TrimSpace(incoming)
+	if inc == "" {
+		return false
+	}
+	if inc == "unknown" {
+		return cur == ""
+	}
+	if cur == "delivered" || cur == "cancelled" {
+		return false
+	}
+	return true
 }
 
 // DefaultConfig 默认配置

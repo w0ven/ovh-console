@@ -78,6 +78,11 @@ export const settingsPagesZh = {
       sending: "发送中…",
       sendTest: "发一条测试通知",
       testHint: "会往所有已配置的通道各发一条。先保存设置再测 —— 测的是已保存的配置，不是输入框里的",
+      orderUpdatesLabel: "订单状态更新推送",
+      orderUpdatesHint:
+        "后台检查所有 OVH 账户近 30 天的订单，出现新订单、已付款、已验证、开始交付、已交付、需补资料或已取消等变化时推送到已配置的通道。同一账户一轮的多笔变化合成一条；抢购本身已通知过的不重复推送。交付中的订单每分钟查一次，待付款的每 5 分钟。默认关闭。",
+      orderExpiryLabel: "包含过期未付款提醒",
+      orderExpiryHint: "订单过了付款期限仍未付款时也推送。抢购常会留下不打算付款的订单，默认关闭；待付款倒计时在抢购队列页可以看到。",
     },
     telegram: {
       title: "Telegram 通知",
@@ -146,6 +151,7 @@ export const settingsPagesZh = {
       loops: {
         queue_processor: "抢购队列引擎",
         order_status: "订单状态刷新",
+        order_watch: "订单动态推送",
         server_monitor: "独服库存监控",
         vps_monitor: "VPS 库存监控",
         telegram_poller: "Telegram 长轮询",

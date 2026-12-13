@@ -12,6 +12,8 @@ export interface OwnedServer {
   name: string;
   commercialRange: string;
   datacenter: string;
+  /** Physical rack reported by the same dedicated-server detail read, not a vRack. */
+  rack?: string;
   state: string;
   status?: string;
   ip: string;
@@ -252,6 +254,34 @@ export function useUpdateRenewal(serviceName: string) {
       qc.invalidateQueries({ queryKey: ["server-control", "list"] });
     },
   });
+}
+
+export interface RenewalOption {
+  id: string;
+  name: string;
+  description: string;
+  mode: string;
+  canEnableAutoRenewal: boolean;
+}
+
+export function useRenewalOptions(serviceName: string) {
+  const accountId = useAccountScope();
+  const api = useAccountApi(accountId);
+  const qc = useQueryClient();
+  const path = `/server-control/${serviceName}/serviceinfo/renewal-options`;
+  const queryKey = accountQueryKey(["server-control", "renewal-options", serviceName], accountId);
+  const options = useQuery({
+    queryKey,
+    queryFn: async ({ signal }) => (await api.get<{ options: RenewalOption[] }>(path, { signal })).data.options,
+    enabled: !!serviceName && !!accountId,
+    refetchOnMount: "always",
+  });
+  const enable = useMutation({
+    mutationFn: async (id: string) => (await api.put<{ verified: boolean }>(`${path}/${id}`, { confirm: true })).data,
+    retry: false,
+    onSettled: () => qc.invalidateQueries({ queryKey }),
+  });
+  return { options, enable };
 }
 
 /* ──────────── 到期终止策略 ──────────── */

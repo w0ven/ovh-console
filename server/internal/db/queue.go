@@ -118,7 +118,7 @@ func queueItemToRow(q types.QueueItem) (queueRow, error) {
 	}, nil
 }
 
-// ListQueue 取全部队列任务
+// ListQueue 纯只读读取全部队列任务（不执行任何隐式写库副作用）。
 func (db *DB) ListQueue() ([]types.QueueItem, error) {
 	var rows []queueRow
 	if err := db.Select(&rows, `SELECT * FROM queue ORDER BY created_at`); err != nil {
@@ -135,9 +135,76 @@ func (db *DB) ListQueue() ([]types.QueueItem, error) {
 	return out, nil
 }
 
-// ReplaceQueue 用给定列表覆盖整张表（事务内 DELETE + 批量 INSERT）。
-// 与原 storage.WriteJSON 语义对齐。
+// splitGroupLimits 将队列中合计组的配额上限分为两类：
+//   - activeLimits：存在至少一条未完成活动任务（status != "completed"）的组，其上限为当前权威值（UPSERT 覆盖更新）；
+//   - completedOnlyLimits：整组仅剩已完成任务的组，其行上的 GroupLimit 可能是缩量前的历史值，
+//     只允许在 queue_order_groups 尚无登记行时做首次初始化（INSERT OR IGNORE），绝不覆盖已登记的权威缩量值。
+func splitGroupLimits(items []types.QueueItem) (activeLimits map[string]int, completedOnlyLimits map[string]int) {
+	activeLimits = make(map[string]int)
+	completedOnlyLimits = make(map[string]int)
+	for _, q := range items {
+		if q.OrderGroup != "" && q.GroupLimit > 0 && q.Status != "completed" {
+			activeLimits[q.OrderGroup] = q.GroupLimit
+		}
+	}
+	for _, q := range items {
+		if q.OrderGroup != "" && q.GroupLimit > 0 && q.Status == "completed" {
+			if _, hasActive := activeLimits[q.OrderGroup]; !hasActive {
+				completedOnlyLimits[q.OrderGroup] = q.GroupLimit
+			}
+		}
+	}
+	return activeLimits, completedOnlyLimits
+}
+
+// ReconcileOrderGroupLimits 仅在受控启动阶段调用：将 queue 表中的权威活动组上限同步至 queue_order_groups（仅含历史完成行的组不覆盖已有登记值）。
+func (db *DB) ReconcileOrderGroupLimits() error {
+	tx, err := db.Beginx()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var rows []queueRow
+	if err := tx.Select(&rows, `SELECT * FROM queue ORDER BY created_at`); err != nil {
+		return fmt.Errorf("reconcile list queue: %w", err)
+	}
+	items := make([]types.QueueItem, 0, len(rows))
+	for _, r := range rows {
+		it, err := rowToQueueItem(r)
+		if err != nil {
+			return err
+		}
+		items = append(items, it)
+	}
+	activeLimits, completedOnlyLimits := splitGroupLimits(items)
+	for grp, limit := range activeLimits {
+		if _, err := tx.Exec(
+			`INSERT INTO queue_order_groups(id, max_orders) VALUES(?, ?)
+			 ON CONFLICT(id) DO UPDATE SET max_orders = excluded.max_orders`,
+			grp, limit,
+		); err != nil {
+			return fmt.Errorf("reconcile order group %s: %w", grp, err)
+		}
+	}
+	for grp, limit := range completedOnlyLimits {
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO queue_order_groups(id, max_orders) VALUES(?, ?)`,
+			grp, limit,
+		); err != nil {
+			return fmt.Errorf("reconcile completed order group %s: %w", grp, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// ReplaceQueue 用给定列表覆盖整张表，并在同一事务内按活动成员权威上限同步 queue_order_groups。
 func (db *DB) ReplaceQueue(items []types.QueueItem) error {
+	return db.ReplaceQueueWithGroupLimit(items, "", 0)
+}
+
+// ReplaceQueueWithGroupLimit 在单个 SQLite 事务内重写 queue 并显式写入（含首次登记 UPSERT）权威合计组上限。
+func (db *DB) ReplaceQueueWithGroupLimit(items []types.QueueItem, explicitGroup string, explicitLimit int) error {
 	tx, err := db.Beginx()
 	if err != nil {
 		return err
@@ -163,6 +230,28 @@ func (db *DB) ReplaceQueue(items []types.QueueItem) error {
 		`, r)
 		if err != nil {
 			return fmt.Errorf("insert queue %s: %w", q.ID, err)
+		}
+	}
+	activeLimits, completedOnlyLimits := splitGroupLimits(items)
+	if explicitGroup != "" && explicitLimit > 0 {
+		activeLimits[explicitGroup] = explicitLimit
+		delete(completedOnlyLimits, explicitGroup)
+	}
+	for grp, limit := range activeLimits {
+		if _, err := tx.Exec(
+			`INSERT INTO queue_order_groups(id, max_orders) VALUES(?, ?)
+			 ON CONFLICT(id) DO UPDATE SET max_orders = excluded.max_orders`,
+			grp, limit,
+		); err != nil {
+			return fmt.Errorf("sync order group limit %s: %w", grp, err)
+		}
+	}
+	for grp, limit := range completedOnlyLimits {
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO queue_order_groups(id, max_orders) VALUES(?, ?)`,
+			grp, limit,
+		); err != nil {
+			return fmt.Errorf("init completed order group limit %s: %w", grp, err)
 		}
 	}
 	return tx.Commit()

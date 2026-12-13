@@ -482,7 +482,8 @@ test("support list renders account-scoped tickets without submitting", async () 
   const { SupportTickets } = await server.ssrLoadModule("/src/components/support/SupportTickets.tsx");
   const { api } = await server.ssrLoadModule("/src/lib/api.ts");
   const client = new QueryClient();
-  client.setQueryData(["support", "list", "", 0, ""], { accountId: "eu", accountName: "EU fixture", items: [{ ticketId: 123, ticketNumber: 987654, subject: "Disk issue", state: "open", category: "incident", product: "dedicated" }], page: 0, hasMore: false, failedCount: 0 });
+  const portalUrl = "https://manager.us.ovhcloud.com/#/dedicated/ticket";
+  client.setQueryData(["support", "list", "", 0, ""], { accountId: "us", accountName: "US fixture", items: [{ ticketId: 123, ticketNumber: 987654, subject: "Disk issue", state: "open", category: "incident", product: "dedicated" }], page: 0, hasMore: false, failedCount: 0, portalUrl });
   const original = api.defaults.adapter;
   let calls = 0;
   api.defaults.adapter = async () => { calls++; throw new Error("unexpected request"); };
@@ -492,6 +493,7 @@ test("support list renders account-scoped tickets without submitting", async () 
     assert.match(html, /新建工单|New ticket/);
     assert.match(html, /987654/);
     assert.match(html, /Disk issue/);
+    assert.ok(html.includes(`href="${portalUrl}"`));
     assert.equal(calls, 0);
   } finally { api.defaults.adapter = original; client.clear(); }
 });
@@ -1227,7 +1229,16 @@ const historyItem = (overrides = {}) => ({
   orderId: "123", orderStatus: "notPaid", purchaseTime: "2026-11-01T00:00:00Z", ...overrides,
 });
 
-test("history sort headers toggle active fields and default time to newest first", async () => {
+// 抢购历史按付款期限把过期未付的单显示为「已过期未付款」,结果取决于当前时间。
+// 这些用例的日期按 2026-11-01 编写:把时钟固定在那一天,用例含义不随运行日期变化。
+const HISTORY_NOW = Date.parse("2026-11-01T12:00:00Z");
+const historyTest = (name, fn) => test(name, async (t) => {
+  const realNow = Date.now;
+  Date.now = () => HISTORY_NOW;
+  try { return await fn(t); } finally { Date.now = realNow; }
+});
+
+historyTest("history sort headers toggle active fields and default time to newest first", async () => {
   const { nextHistorySort } = await server.ssrLoadModule("/src/routes/history.tsx");
   for (const field of ["model", "dc", "price", "status", "time", "remaining"]) {
     assert.equal(nextHistorySort(field + "Asc", field), field + "Desc");
@@ -1236,7 +1247,7 @@ test("history sort headers toggle active fields and default time to newest first
   }
 });
 
-test("history filter toggle adds and removes values without mutating the selection", async () => {
+historyTest("history filter toggle adds and removes values without mutating the selection", async () => {
   const { toggleHistoryFilterValue, normalizeHistoryDc, normalizeHistoryModel } = await server.ssrLoadModule("/src/routes/history.tsx");
   const selected = Object.freeze(["a", "b"]);
   assert.deepEqual(toggleHistoryFilterValue(selected, "c"), ["a", "b", "c"]);
@@ -1252,7 +1263,7 @@ test("history filter toggle adds and removes values without mutating the selecti
   }
 });
 
-test("history status options contain only actual statuses and deduplicated selected zero-count values", async () => {
+historyTest("history status options contain only actual statuses and deduplicated selected zero-count values", async () => {
   const { getAvailableStatusOptions } = await server.ssrLoadModule("/src/routes/history.tsx");
   const items = [historyItem(), historyItem(), historyItem({ orderStatus: "documentsRequested" }),
     historyItem({ status: "failed" }), historyItem({ status: "uncertain" }), historyItem({ orderStatus: "new-status" })];
@@ -1274,7 +1285,7 @@ test("history status options contain only actual statuses and deduplicated selec
   assert.equal(getAvailableStatusOptions([...items, historyItem({ status: "extra" })], []).at(-1).value, "history.extra");
 });
 
-test("history model and DC options normalize, skip empty values, sort naturally and retain selected values", async () => {
+historyTest("history model and DC options normalize, skip empty values, sort naturally and retain selected values", async () => {
   const { getAvailableModelOptions, getAvailableDcOptions } = await server.ssrLoadModule("/src/routes/history.tsx");
   const items = Object.freeze([
     historyItem({ planCode: " plan10 ", datacenter: " gra " }),
@@ -1299,7 +1310,7 @@ test("history model and DC options normalize, skip empty values, sort naturally 
     options([["PLAN2", 1], ["plan2", 1]]));
 });
 
-test("history sorts all six fields in both directions without mutating input", async () => {
+historyTest("history sorts all six fields in both directions without mutating input", async () => {
   const { filterAndSortHistory } = await server.ssrLoadModule("/src/routes/history.tsx");
   const a = historyItem({ id: "a", price: { withTax: 0 }, expirationTime: "2026-12-01T00:00:00Z" });
   const b = historyItem({ id: "b", planCode: "PLAN10", datacenter: "DC10", price: { withTax: 10 }, orderStatus: "documentsRequested", purchaseTime: "2026-11-02T00:00:00Z", expirationTime: "2026-12-02T00:00:00Z" });
@@ -1313,7 +1324,7 @@ test("history sorts all six fields in both directions without mutating input", a
   assert.deepEqual(items.map(item => item.id), ["c", "a", "b"]);
 });
 
-test("history model and DC sorting normalize padded values in both directions", async () => {
+historyTest("history model and DC sorting normalize padded values in both directions", async () => {
   const { filterAndSortHistory } = await server.ssrLoadModule("/src/routes/history.tsx");
   const items = Object.freeze([
     historyItem({ id: "padded", planCode: " plan10 ", datacenter: " gra " }),
@@ -1327,12 +1338,12 @@ test("history model and DC sorting normalize padded values in both directions", 
   assert.deepEqual(items.map(item => item.id), ["padded", "plain"]);
 });
 
-test("history selected labels avoid non-null assertions", () => {
+historyTest("history selected labels avoid non-null assertions", () => {
   const source = readFileSync(new URL("../src/routes/history.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(source, /!\.label/);
 });
 
-test("history search and status filters use business keys without aggregate success", async () => {
+historyTest("history search and status filters use business keys without aggregate success", async () => {
   const { filterAndSortHistory } = await server.ssrLoadModule("/src/routes/history.tsx");
   const items = [historyItem({ id: "paid", orderStatus: "delivered" }), historyItem({ id: "unpaid", planCode: "KS-10", datacenter: "GRA", orderId: "MATCH-42" }), historyItem({ id: "failed", status: "failed" })];
   const run = (search, statusFilter) => filterAndSortHistory(items, { search, statusFilter, sort: "timeDesc" }).map(item => item.id);
@@ -1342,7 +1353,7 @@ test("history search and status filters use business keys without aggregate succ
   assert.deepEqual(run("missing", []), []);
 });
 
-test("history multi-select uses OR within columns and AND across all columns and search before sorting", async () => {
+historyTest("history multi-select uses OR within columns and AND across all columns and search before sorting", async () => {
   const { filterAndSortHistory } = await server.ssrLoadModule("/src/routes/history.tsx");
   const items = Object.freeze([
     historyItem({ id: "a", planCode: " plan2 ", datacenter: " gra ", orderId: "MATCH-a", price: { withTax: 2 } }),
@@ -1366,7 +1377,7 @@ test("history multi-select uses OR within columns and AND across all columns and
   assert.deepEqual(items.map(item => item.id), ["a", "b", "model", "dc", "status", "search"]);
 });
 
-test("history invalid or missing timestamps sort last in both directions", async () => {
+historyTest("history invalid or missing timestamps sort last in both directions", async () => {
   const { filterAndSortHistory } = await server.ssrLoadModule("/src/routes/history.tsx");
   const items = [historyItem({ id: "invalid", purchaseTime: "NaN" }), historyItem({ id: "new", purchaseTime: "2026-11-02T00:00:00Z" }),
     historyItem({ id: "missing", purchaseTime: undefined }), historyItem({ id: "old", purchaseTime: "1970-01-01T00:00:00Z" }),
@@ -1378,7 +1389,7 @@ test("history invalid or missing timestamps sort last in both directions", async
   }
 });
 
-test("history missing prices stay last while zero remains a real price", async () => {
+historyTest("history missing prices stay last while zero remains a real price", async () => {
   const { filterAndSortHistory } = await server.ssrLoadModule("/src/routes/history.tsx");
   const items = [historyItem({ id: "missing" }), historyItem({ id: "ten", price: { withTax: 10 } }),
     historyItem({ id: "nan", price: { withTax: NaN } }), historyItem({ id: "zero", price: { withTax: 0 } })];
@@ -1387,7 +1398,7 @@ test("history missing prices stay last while zero remains a real price", async (
   }
 });
 
-test("history remaining time sorts only countdown rows and safely derives missing expiry", async () => {
+historyTest("history remaining time sorts only countdown rows and safely derives missing expiry", async () => {
   const { filterAndSortHistory } = await server.ssrLoadModule("/src/routes/history.tsx");
   const excluded = [
     { status: "failed" }, { status: "uncertain" }, { orderId: undefined }, { orderId: "" },
@@ -1406,7 +1417,7 @@ test("history remaining time sorts only countdown rows and safely derives missin
   }
 });
 
-test("history status sorting follows business priority and ranks extra keys after known statuses", async () => {
+historyTest("history status sorting follows business priority and ranks extra keys after known statuses", async () => {
   const { filterAndSortHistory, getAvailableStatusOptions } = await server.ssrLoadModule("/src/routes/history.tsx");
   const order = ["notPaid", "documentsRequested", "checking", "delivering", "delivered", "uncertain", "cancelling", "cancelled", "failed", "unknown", "notFound", "extra"];
   const items = order.map(key => historyItem({ id: key, ...(["failed", "uncertain", "extra"].includes(key) ? { status: key } : { orderStatus: key }) }));
@@ -1417,7 +1428,7 @@ test("history status sorting follows business priority and ranks extra keys afte
     order.map(key => ["failed", "uncertain", "extra"].includes(key) ? "history." + key : "history.st." + key + ".label"));
 });
 
-test("history non-time ties always use newest first including case-insensitive natural names", async () => {
+historyTest("history non-time ties always use newest first including case-insensitive natural names", async () => {
   const { filterAndSortHistory } = await server.ssrLoadModule("/src/routes/history.tsx");
   const items = [historyItem({ id: "old", price: { withTax: 1 }, expirationTime: "2026-12-01T00:00:00Z" }),
     historyItem({ id: "invalid", purchaseTime: "NaN", price: { withTax: 1 }, expirationTime: "2026-12-01T00:00:00Z" }),
@@ -1429,12 +1440,12 @@ test("history non-time ties always use newest first including case-insensitive n
   }
 });
 
-test("history SSR exposes all six sortable desktop columns and mobile controls in both languages", async () => {
+historyTest("history SSR exposes all six sortable desktop columns and mobile controls in both languages", async () => {
   // SSR has no container measurement; supply a wide container only in this test server.
   const desktop = await createServer({
     configFile: false, root: fileURLToPath(new URL("..", import.meta.url)),
     resolve: { alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) } },
-    server: { middlewareMode: true, hmr: false }, appType: "custom",
+    server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom",
     plugins: [{ name: "test-wide-container", enforce: "pre", load(id) {
       if (id.replaceAll("\\", "/").endsWith("/src/hooks/use-container-wide.ts")) return "export function useContainerWide() { return [() => {}, true]; }";
     } }],
@@ -1568,4 +1579,87 @@ test("parseReleaseNotes structures markdown bullets/headings, strips compare-onl
   } finally {
     await i18n.changeLanguage(original);
   }
+});
+
+historyTest("history shows unpaid orders past their payment deadline as expired, not awaiting payment (#17)", async () => {
+  const { getAvailableStatusOptions, filterAndSortHistory } = await server.ssrLoadModule("/src/routes/history.tsx");
+  const lapsed = historyItem({ id: "lapsed", expirationTime: "2026-11-01T06:00:00Z" });
+  const open = historyItem({ id: "open", expirationTime: "2026-11-02T00:00:00Z" });
+  const paid = historyItem({ id: "paid", orderStatus: "delivered", expirationTime: "2026-11-01T06:00:00Z" });
+  const keys = getAvailableStatusOptions([lapsed, open, paid], []).map((o) => o.value);
+  assert.deepEqual(keys, ["history.st.notPaid.label", "history.st.expired.label", "history.st.delivered.label"]);
+  const expiredOnly = filterAndSortHistory([lapsed, open, paid], { search: "", statusFilter: ["history.st.expired.label"], sort: "timeDesc" });
+  assert.deepEqual(expiredOnly.map((i) => i.id), ["lapsed"]);
+  // 过期的单不参与「付款剩余」倒计时排序
+  const byRemaining = filterAndSortHistory([lapsed, open], { search: "", statusFilter: [], sort: "remainingAsc" });
+  assert.equal(byRemaining[0].id, "open");
+});
+
+test("short option summary keeps disks but shortens memory (#17)", async () => {
+  const { describeOptionCodesShort, describeOptionCodes } = await server.ssrLoadModule("/src/lib/option-groups.ts");
+  const codes = ["ram-128g-ecc-2400-27skle06", "hybridsoftraid-2x4000sa-2x500nvme-27skle06", "bandwidth-500-27skle06"];
+  const short = describeOptionCodesShort(codes);
+  assert.ok(short.startsWith("128 GB · "), short);
+  assert.ok(!short.includes("DDR") && !short.includes("MHz"), short);
+  assert.ok(short.includes("2× 4TB HDD") && short.includes("2× 500GB NVMe"), short);
+  assert.ok(describeOptionCodes(codes).length > short.length);
+});
+
+test("an unchecked switch uses a track dark enough to see on light panels (#18)", async () => {
+  const { Switch } = await server.ssrLoadModule("/src/components/ui/switch.tsx");
+  const html = renderToStaticMarkup(createElement(Switch, { checked: false, "aria-label": "x" }));
+  assert.match(html, /data-\[state=unchecked\]:bg-\[#7f8a9e\]/);
+  assert.match(html, /dark:data-\[state=unchecked\]:bg-\[#6b7891\]/);
+  assert.ok(!/data-\[state=unchecked\]:bg-muted\b/.test(html), "the old bg-muted track was nearly invisible");
+});
+
+test("account chip truncates long names only when asked, keeping the zone (#18)", async () => {
+  const { AccountChip } = await server.ssrLoadModule("/src/components/common/AccountChip.tsx");
+  const client = new QueryClient();
+  const name = `averylong${"name".repeat(10)}@example.com`;
+  client.setQueryData(["accounts", "list"], [{ id: "ca", endpoint: "ovh-ca", zone: "CA", name }]);
+  try {
+    const render = (props) => renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(AccountChip, { accountId: "ca", ...props })));
+    const cut = render({ truncate: true, className: "max-w-full" });
+    assert.match(cut, new RegExp(`<span class="truncate">${name}</span><span class="shrink-0">· CA</span>`));
+    const whole = render({});
+    assert.ok(whole.includes(`>${name} · CA</span>`), "default keeps the whole label so callers can wrap it");
+  } finally {
+    client.clear();
+  }
+});
+
+test("crossing payment deadline with advancing clock flips status counts, filter results and remaining sort simultaneously", async () => {
+  const { getAvailableStatusOptions, filterAndSortHistory } = await server.ssrLoadModule("/src/routes/history.tsx");
+  const target = historyItem({ id: "crossing", expirationTime: "2026-11-01T12:00:00Z" });
+  const later = historyItem({ id: "later", expirationTime: "2026-11-01T14:00:00Z" });
+  const beforeMs = Date.parse("2026-11-01T11:59:00Z");
+  const afterMs = Date.parse("2026-11-01T12:00:01Z");
+
+  // 跨过期限前：两笔均为 notPaid，按剩余时间升序排 crossing 在前
+  assert.deepEqual(
+    getAvailableStatusOptions([target, later], [], beforeMs),
+    [{ value: "history.st.notPaid.label", labelKey: "history.st.notPaid.label", count: 2 }],
+  );
+  assert.deepEqual(
+    filterAndSortHistory([later, target], { search: "", statusFilter: [], sort: "remainingAsc" }, beforeMs).map((i) => i.id),
+    ["crossing", "later"],
+  );
+
+  // 跨过期限后：传入新 now，无需重拉数据即可同步切换筛选计数、过滤与排序
+  assert.deepEqual(
+    getAvailableStatusOptions([target, later], [], afterMs),
+    [
+      { value: "history.st.notPaid.label", labelKey: "history.st.notPaid.label", count: 1 },
+      { value: "history.st.expired.label", labelKey: "history.st.expired.label", count: 1 },
+    ],
+  );
+  assert.deepEqual(
+    filterAndSortHistory([target, later], { search: "", statusFilter: ["history.st.expired.label"], sort: "timeDesc" }, afterMs).map((i) => i.id),
+    ["crossing"],
+  );
+  assert.deepEqual(
+    filterAndSortHistory([target, later], { search: "", statusFilter: [], sort: "remainingAsc" }, afterMs).map((i) => i.id),
+    ["later", "crossing"],
+  );
 });

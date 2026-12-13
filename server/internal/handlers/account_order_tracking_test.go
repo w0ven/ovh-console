@@ -88,3 +88,44 @@ func TestOrderTrackingFollowUpFailureAndBadID(t *testing.T) {
 		t.Fatalf("bad id %d", w.Code)
 	}
 }
+
+// OVH 对超过付款期限仍未付款的订单 /status 依然返回 notPaid，跟踪接口必须与订单列表一致换算为 expired。
+func TestOrderTrackingConvertsExpiredNotPaidOrder(t *testing.T) {
+	origNow := trackingNow
+	trackingNow = func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { trackingNow = origNow })
+
+	st, _ := newWatchTestMonitor(t)
+	st.Accounts = []types.OVHAccount{{ID: "acc", Endpoint: "ovh-eu", Zone: "IE", AppKey: "test", AppSecret: "test", ConsumerKey: "test", IsDefault: true}}
+	client, err := st.OVH.ClientFor("acc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Client = &http.Client{Transport: queuePreorderTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{}`
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/auth/time"):
+			body = jsonNumber(time.Now().Unix())
+		case strings.HasSuffix(r.URL.Path, "/order/88/status"), strings.HasSuffix(r.URL.Path, "/order/89/status"):
+			body = `"notPaid"`
+		case strings.HasSuffix(r.URL.Path, "/order/88"):
+			body = `{"orderId":88,"expirationDate":"2026-12-01T11:59:59Z"}`
+		case strings.HasSuffix(r.URL.Path, "/order/89"):
+			body = `{"orderId":89,"expirationDate":"2026-12-01T12:30:00Z"}`
+		case strings.HasSuffix(r.URL.Path, "/followUp"), strings.HasSuffix(r.URL.Path, "/details"):
+			body = `[]`
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	router := gin.New()
+	router.GET("/orders/:order_id/tracking", GetOrderTracking(st))
+
+	wExpired := payRequest(router, "GET", "/orders/88/tracking?account=acc", "")
+	if wExpired.Code != 200 || !strings.Contains(wExpired.Body.String(), `"status":"expired"`) {
+		t.Fatalf("expected expired status on lapsed notPaid order, got %d %s", wExpired.Code, wExpired.Body.String())
+	}
+	wOpen := payRequest(router, "GET", "/orders/89/tracking?account=acc", "")
+	if wOpen.Code != 200 || !strings.Contains(wOpen.Body.String(), `"status":"notPaid"`) {
+		t.Fatalf("expected notPaid status on open order, got %d %s", wOpen.Code, wOpen.Body.String())
+	}
+}

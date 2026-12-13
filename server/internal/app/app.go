@@ -200,6 +200,11 @@ type State struct {
 	StartedAt  time.Time
 	Heartbeats *HeartbeatRegistry
 
+	// 订单状态读取观察代次：每个发起 GET /me/order/{id}/status 的请求在发送前分配单调递增序号，
+	// 写回 History 时（持 HistoryMu）拒绝任何 readSeq < orderAppliedSeq[entryID] 的乱序慢响应（含非终态互转）。
+	orderObsSeq     atomic.Uint64
+	orderAppliedSeq map[string]uint64
+
 	// onProxyError 代理故障回调,由 main 接到 proxyguard。
 	onProxyError func(accountID string, err error)
 }
@@ -336,6 +341,12 @@ func (s *State) LoadAll() {
 	}
 	if err := s.RestoreCompletedQueue(); err != nil {
 		s.Logger.Error("恢复已下单任务状态失败: "+err.Error(), "queue")
+	}
+	if err := s.DB.ReconcileOrderGroupLimits(); err != nil {
+		s.Logger.Error("启动自愈同步队列组配额上限失败: "+err.Error(), "queue")
+		// 同时阻断 queue 门禁，使队列调度器与所有队列写入口在配额表未就绪时拒绝启动/覆盖写
+		s.MarkLoadFailed("queue_order_groups", err)
+		s.MarkLoadFailed("queue", err)
 	}
 
 	// servers
@@ -543,6 +554,47 @@ func (s *State) LoadFailures() map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// NextOrderStatusReadSeq 在发起上游订单状态查询前分配一个严格单调递增的观察代次。
+func (s *State) NextOrderStatusReadSeq() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.orderObsSeq.Add(1)
+}
+
+// TryApplyHistoryOrderStatusLocked 在调用方已持有 s.HistoryMu 时，按观察代次与终态保护更新单条购买历史的 OrderStatus。
+// 返回 OrderStatus 字段是否实际发生变化。
+func (s *State) TryApplyHistoryOrderStatusLocked(h *types.PurchaseHistoryEntry, rawStatus string, readSeq uint64) bool {
+	if s == nil || h == nil {
+		return false
+	}
+	inc := strings.TrimSpace(rawStatus)
+	if inc == "" {
+		return false
+	}
+	if s.orderAppliedSeq == nil {
+		s.orderAppliedSeq = make(map[string]uint64)
+	}
+	lastSeq := s.orderAppliedSeq[h.ID]
+	if readSeq > 0 && lastSeq > 0 && readSeq < lastSeq {
+		// 发起更晚的请求已经率先写回，当前迟到的慢响应（无论终态或非终态）一律丢弃
+		return false
+	}
+	h.OrderStatusAt = types.NowISO()
+	if !types.ShouldAdvanceOrderStatus(h.OrderStatus, inc) {
+		return false
+	}
+	if readSeq > lastSeq {
+		s.orderAppliedSeq[h.ID] = readSeq
+	}
+	changed := h.OrderStatus != inc
+	if changed && h.OrderStatus != "" && s.Logger != nil {
+		s.Logger.Info(fmt.Sprintf("订单 %s 状态: %s → %s", h.OrderID, h.OrderStatus, inc), "purchase")
+	}
+	h.OrderStatus = inc
+	return changed
 }
 
 // EnqueueItems 先落库再发布到运行队列,失败时不暴露可执行的任务。

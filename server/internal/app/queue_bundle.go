@@ -387,9 +387,10 @@ func (s *State) UpdateQueueBundle(u BundleUpdate) (BundleResult, error) {
 		return BundleResult{}, fmt.Errorf("%w（当前修改后共 %d 条）", ErrBundleQueueFull, len(next))
 	}
 
-	// 合计数改了:先同步数据库里登记的上限,再写队列;写队列失败时把上限改回去
+	// 合计数改了:默认走 s.DB.ReplaceQueueWithGroupLimit 单事务显式写入(含首次登记 UPSERT)权威上限并重写队列,
+	// 保留已完成行的历史上限字段,且不存在两步崩溃窗口;仅在测试注入自定义 replaceQueueFn 时保留外层回滚兜底。
 	var restoreLimit func()
-	if shared && limit != tpl.GroupLimit {
+	if s.replaceQueueFn != nil && shared && limit != tpl.GroupLimit {
 		prev, had, err := s.DB.SetOrderGroupLimit(group, limit)
 		if err != nil {
 			return BundleResult{}, err
@@ -401,15 +402,19 @@ func (s *State) UpdateQueueBundle(u BundleUpdate) (BundleResult, error) {
 	s.criticalGenMu.Lock()
 	snapGen := s.queueGen
 	s.criticalGenMu.Unlock()
-	writeFn := s.replaceQueueFn
-	if writeFn == nil {
-		writeFn = s.DB.ReplaceQueue
+	var writeErr error
+	if s.replaceQueueFn != nil {
+		writeErr = s.replaceQueueFn(next)
+	} else if shared && group != "" && limit > 0 {
+		writeErr = s.DB.ReplaceQueueWithGroupLimit(next, group, limit)
+	} else {
+		writeErr = s.DB.ReplaceQueue(next)
 	}
-	if err := writeFn(next); err != nil {
+	if writeErr != nil {
 		if restoreLimit != nil {
 			restoreLimit()
 		}
-		return BundleResult{}, err
+		return BundleResult{}, writeErr
 	}
 	s.Queue = next
 	s.advanceQueuePersistedGen(snapGen)

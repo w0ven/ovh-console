@@ -10,6 +10,7 @@ package notify
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -51,34 +52,55 @@ type webhookPayload struct {
 // 注意 replyMarkup 只有 Telegram 支持(一键下单按钮),webhook 那边只能收到纯文本。
 // 这是有意的:让按钮在 TG 上继续可用,同时保证 TG 挂掉时消息本身还能到达。
 func Broadcast(state *app.State, message string, replyMarkup map[string]interface{}) int {
-	delivered, _ := BroadcastWithStatus(state, message, replyMarkup)
+	return BroadcastWithContext(context.Background(), state, message, replyMarkup)
+}
+
+// BroadcastWithContext 支持通过 ctx 在停机排空期间立即中止在途通知 HTTP 发送。
+func BroadcastWithContext(ctx context.Context, state *app.State, message string, replyMarkup map[string]interface{}) int {
+	delivered, _ := BroadcastWithStatusContext(ctx, state, message, replyMarkup)
 	return delivered
 }
 
 // BroadcastWithStatus 返回本次实际发送结果,避免测试通知拿配置状态冒充送达状态。
 func BroadcastWithStatus(state *app.State, message string, replyMarkup map[string]interface{}) (int, []Channel) {
+	return BroadcastWithStatusContext(context.Background(), state, message, replyMarkup)
+}
+
+// BroadcastWithStatusContext 返回本次实际发送结果并透传取消上下文。
+func BroadcastWithStatusContext(ctx context.Context, state *app.State, message string, replyMarkup map[string]interface{}) (int, []Channel) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	delivered := 0
 	cfg := state.Config.Get()
 	tg := Channel{Name: "Telegram", Configured: strings.TrimSpace(cfg.TgToken) != "" && strings.TrimSpace(cfg.TgChatID) != ""}
 	wh := Channel{Name: "Webhook", Configured: strings.TrimSpace(cfg.NotifyWebhookURL) != ""}
+	if ctx.Err() != nil {
+		return 0, []Channel{tg, wh}
+	}
 	if tg.Configured {
-		if telegram.SendMessage(state, message, replyMarkup) {
+		if telegram.SendMessageWithContext(ctx, state, message, replyMarkup) {
 			delivered++
 			tg.OK = true
 		} else {
 			tg.Detail = "发送失败,请检查 Telegram 配置及网络"
 		}
 	}
+	if ctx.Err() != nil {
+		return delivered, []Channel{tg, wh}
+	}
 	if wh.Configured {
-		if err := sendWebhook(strings.TrimSpace(cfg.NotifyWebhookURL), message); err != nil {
+		if err := sendWebhookWithContext(ctx, strings.TrimSpace(cfg.NotifyWebhookURL), message); err != nil {
 			wh.Detail = err.Error()
-			state.Logger.Warn("Webhook 通知发送失败: "+err.Error(), "notify")
+			if ctx.Err() == nil {
+				state.Logger.Warn("Webhook 通知发送失败: "+err.Error(), "notify")
+			}
 		} else {
 			delivered++
 			wh.OK = true
 		}
 	}
-	if delivered == 0 {
+	if delivered == 0 && ctx.Err() == nil {
 		state.Logger.Error("这条通知一个通道都没送达,请检查 Telegram / Webhook 配置", "notify")
 	}
 	return delivered, []Channel{tg, wh}
@@ -86,6 +108,13 @@ func BroadcastWithStatus(state *app.State, message string, replyMarkup map[strin
 
 // sendWebhook 发文本消息,同时检查 HTTP 状态和常见的业务状态码。
 func sendWebhook(webhookURL, message string) error {
+	return sendWebhookWithContext(context.Background(), webhookURL, message)
+}
+
+func sendWebhookWithContext(ctx context.Context, webhookURL, message string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	target, err := url.Parse(webhookURL)
 	if err != nil {
 		return err
@@ -109,7 +138,7 @@ func sendWebhook(webhookURL, message string) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, webhookURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

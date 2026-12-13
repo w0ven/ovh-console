@@ -94,6 +94,22 @@ func (s *Store) QuickOrderRetryInterval() int {
 	return types.ClampRetryInterval(v, types.DefaultQuickRetryInterval)
 }
 
+// OrderUpdateNotifyEnabled 返回是否开启订单状态更新推送。
+func (s *Store) OrderUpdateNotifyEnabled() bool {
+	s.mu.RLock()
+	enabled := s.cfg.OrderUpdateNotifyEnabled()
+	s.mu.RUnlock()
+	return enabled
+}
+
+// OrderExpiryNotifyEnabled 返回订单更新推送是否包含过期未付款提醒。
+func (s *Store) OrderExpiryNotifyEnabled() bool {
+	s.mu.RLock()
+	enabled := s.cfg.OrderExpiryNotifyEnabled()
+	s.mu.RUnlock()
+	return enabled
+}
+
 // Get 返回配置的副本（调用方不能修改后影响存储）
 func (s *Store) Get() types.Config {
 	s.mu.RLock()
@@ -105,6 +121,30 @@ func (s *Store) Get() types.Config {
 func (s *Store) Set(c types.Config) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.setLocked(c)
+}
+
+// MergeAndSet 在同一把写锁内读取旧配置、为旧版客户端省略的可选指针开关保留原值并持久化。
+// 显式传入 false（非 nil 指针）会正常关闭开关；仅当 JSON 完全省略该字段（nil）时保留原值。
+func (s *Store) MergeAndSet(c types.Config) (prev types.Config, saved types.Config, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev = s.cfg
+	if c.NotifyOrderUpdates == nil && s.cfg.NotifyOrderUpdates != nil {
+		v := *s.cfg.NotifyOrderUpdates
+		c.NotifyOrderUpdates = &v
+	}
+	if c.NotifyOrderExpiry == nil && s.cfg.NotifyOrderExpiry != nil {
+		v := *s.cfg.NotifyOrderExpiry
+		c.NotifyOrderExpiry = &v
+	}
+	if err := s.setLocked(c); err != nil {
+		return prev, types.Config{}, err
+	}
+	return prev, s.cfg, nil
+}
+
+func (s *Store) setLocked(c types.Config) error {
 	if s.loadErr != nil {
 		return fmt.Errorf("原配置读取失败,禁止覆盖保存,请先恢复数据库并重启: %w", s.loadErr)
 	}

@@ -59,6 +59,16 @@ export const maintDialogsZh = {
       applyBtn: "申请撤单",
     },
     renewal: {
+      options: {
+        title: "附加服务续费",
+        loading: "正在读取附加服务…",
+        empty: "OVH 未返回附加服务。",
+        unknown: "续费模式未知",
+        enable: "开启自动续费",
+        confirm: "为「{{name}}」开启自动续费？OVH 将按该服务的现有周期续费并收取适用费用。",
+        updated: "已确认该附加服务开启自动续费。",
+        unverified: "OVH 已接受请求，暂未确认续费状态。请刷新后核对。",
+      },
       title: "修改续费策略",
       currentPrefix: "当前：",
       mode: {
@@ -355,6 +365,16 @@ export const maintDialogsZh = {
         mem: "内存",
         disk: "磁盘",
         dc: "数据中心",
+      },
+      location: {
+        rack: "机柜", unknown: "未知", hidden: "已隐藏", serverNumber: "服务器 {{n}}",
+        compare: "和另一台比较", title: "服务器位置对比", description: "比较 OVH 为当前账户提供的数据中心和物理机柜编号。",
+        current: "当前服务器", other: "对比服务器", select: "请选择另一台服务器",
+        sameRack: "同机房同柜", differentRack: "同机房不同柜", rackUnknown: "同机房，机柜未知",
+        differentDc: "数据中心编号不同", dcUnknown: "机房未知，无法判断",
+        sharedSite: "两台机器仍在同一数据中心，不能算异地备份。",
+        distinctCodes: "数据中心编号不同，不代表两台机器一定在不同城市或园区。",
+        missingDc: "需要两台机器的数据中心编号才能比较；不能单凭机柜号判断。",
       },
       cpuCoresThreads: "{{name}} ({{cores}}核/{{threads}}线程)",
       ipTitle: "IP 地址",

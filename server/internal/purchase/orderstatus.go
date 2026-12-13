@@ -106,6 +106,7 @@ func RefreshOrderStatusesWithContext(ctx context.Context, state *app.State, forc
 			// 账户删了 —— 这单的状态永远查不到了,不用每轮都报
 			continue
 		}
+		readSeq := state.NextOrderStatusReadSeq()
 		status, err := FetchOrderStatusWithContext(ctx, client, t.orderID)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -114,7 +115,7 @@ func RefreshOrderStatusesWithContext(ctx context.Context, state *app.State, forc
 			state.Logger.Warn(fmt.Sprintf("查询订单 %s 状态失败: %s", t.orderID, err.Error()), "purchase")
 			continue
 		}
-		if applyOrderStatus(state, t.entryID, status) {
+		if applyOrderStatusWithSeq(state, t.entryID, status, readSeq) {
 			updated++
 		}
 	}
@@ -130,20 +131,17 @@ func RefreshOrderStatusesWithContext(ctx context.Context, state *app.State, forc
 // applyOrderStatus 写回一条历史的状态。状态变了才算"更新"(日志用),
 // 但 OrderStatusAt 每次都记,节流靠它。
 func applyOrderStatus(state *app.State, entryID, status string) bool {
+	return applyOrderStatusWithSeq(state, entryID, status, 0)
+}
+
+func applyOrderStatusWithSeq(state *app.State, entryID, status string, readSeq uint64) bool {
 	state.HistoryMu.Lock()
 	defer state.HistoryMu.Unlock()
 	for i := range state.History {
 		if state.History[i].ID != entryID {
 			continue
 		}
-		changed := state.History[i].OrderStatus != status
-		if changed && state.History[i].OrderStatus != "" {
-			state.Logger.Info(fmt.Sprintf("订单 %s 状态: %s → %s", state.History[i].OrderID,
-				state.History[i].OrderStatus, status), "purchase")
-		}
-		state.History[i].OrderStatus = status
-		state.History[i].OrderStatusAt = types.NowISO()
-		return changed
+		return state.TryApplyHistoryOrderStatusLocked(&state.History[i], status, readSeq)
 	}
 	return false
 }

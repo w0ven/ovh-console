@@ -49,6 +49,20 @@ func TestMaintenanceCheckpointVacuumBackupsAndByteScanRedaction(t *testing.T) {
 		VALUES ('h-1', 't-1', '24sk20', 'gra', '[]', 'success', '998877', 'https://www.ovh.com/cgi-bin/order/displayOrder.cgi?orderId=998877&orderPassword=ORDPASS_SECRET_777', ?)`, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatalf("insert history: %v", err)
 	}
+	if err := d.MarkOrderWatchAccountSeeded("acc-1", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("MarkOrderWatchAccountSeeded: %v", err)
+	}
+	if err := d.UpsertOrderWatchSnapshot(OrderWatchSnapshot{
+		AccountID:     "acc-1",
+		OrderID:       "998877",
+		OrderURL:      "https://www.ovh.com/cgi-bin/order/displayOrder.cgi?orderId=998877&orderPassword=WATCHPASS_SECRET_888",
+		PendingNotice: "链接: https://www.ovh.com/cgi-bin/order/displayOrder.cgi?orderId=998877&orderPassword=NOTICEPASS_SECRET_999",
+		Summary:       "KS-LE-1 | GRA",
+		Status:        "notPaid",
+		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("UpsertOrderWatchSnapshot: %v", err)
+	}
 	if _, err := d.Exec(`INSERT INTO app_devices (name, token_hash, created_at) VALUES ('Phone', 'DEV_HASH_SECRET_XYZ', ?)`, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatalf("insert device: %v", err)
 	}
@@ -122,8 +136,8 @@ func TestMaintenanceCheckpointVacuumBackupsAndByteScanRedaction(t *testing.T) {
 	if manualInfo.Kind != "manual" || manualInfo.Credentials != "encrypted" {
 		t.Fatalf("unexpected manual backup info: %+v", manualInfo)
 	}
-	if manualInfo.SizeBytes >= 200*1024 {
-		t.Fatalf("expected catalogs cache stripped from backup, got large size=%d", manualInfo.SizeBytes)
+	if manualInfo.SizeBytes >= 256*1024 || manualInfo.SizeBytes > stSnap.DBBytes-200*1024 {
+		t.Fatalf("expected catalogs cache stripped from backup, got size=%d (main db=%d)", manualInfo.SizeBytes, stSnap.DBBytes)
 	}
 
 	for i := 0; i < 3; i++ {
@@ -208,6 +222,8 @@ func TestMaintenanceCheckpointVacuumBackupsAndByteScanRedaction(t *testing.T) {
 		"proxyuser:proxypass99",
 		"DEV_HASH_SECRET_XYZ",
 		"ORDPASS_SECRET_777",
+		"WATCHPASS_SECRET_888",
+		"NOTICEPASS_SECRET_999",
 		"btn-1",
 	}
 	for _, needle := range forbidden {
@@ -222,12 +238,13 @@ func TestMaintenanceCheckpointVacuumBackupsAndByteScanRedaction(t *testing.T) {
 	}
 	defer rdb.Close()
 
-	var monitorIv, orderURL, jm string
+	var monitorIv, orderURL, watchOrderURL, watchPendingNotice, jm string
 	var freelist, cfgCount, btnCount, devCount, catCount int
 	_ = rdb.QueryRow(`PRAGMA journal_mode`).Scan(&jm)
 	_ = rdb.QueryRow(`PRAGMA freelist_count`).Scan(&freelist)
 	_ = rdb.QueryRow(`SELECT value FROM kv WHERE key='monitor_interval'`).Scan(&monitorIv)
 	_ = rdb.QueryRow(`SELECT order_url FROM history WHERE id='h-1'`).Scan(&orderURL)
+	_ = rdb.QueryRow(`SELECT order_url, pending_notice FROM order_watch_orders WHERE account_id='acc-1' AND order_id='998877'`).Scan(&watchOrderURL, &watchPendingNotice)
 	_ = rdb.QueryRow(`SELECT COUNT(*) FROM kv WHERE key='config'`).Scan(&cfgCount)
 	_ = rdb.QueryRow(`SELECT COUNT(*) FROM telegram_order_buttons`).Scan(&btnCount)
 	_ = rdb.QueryRow(`SELECT COUNT(*) FROM app_devices`).Scan(&devCount)
@@ -236,9 +253,9 @@ func TestMaintenanceCheckpointVacuumBackupsAndByteScanRedaction(t *testing.T) {
 	if strings.ToLower(jm) == "wal" {
 		t.Fatalf("backup file header should not be WAL mode, got %q", jm)
 	}
-	if freelist != 0 || cfgCount != 0 || btnCount != 0 || devCount != 0 || catCount != 0 || orderURL != "" {
-		t.Fatalf("unexpected state in isolated redacted backup: freelist=%d cfg=%d btn=%d dev=%d cat=%d orderURL=%q",
-			freelist, cfgCount, btnCount, devCount, catCount, orderURL)
+	if freelist != 0 || cfgCount != 0 || btnCount != 0 || devCount != 0 || catCount != 0 || orderURL != "" || watchOrderURL != "" || watchPendingNotice != "" {
+		t.Fatalf("unexpected state in isolated redacted backup: freelist=%d cfg=%d btn=%d dev=%d cat=%d orderURL=%q watchOrderURL=%q pendingNotice=%q",
+			freelist, cfgCount, btnCount, devCount, catCount, orderURL, watchOrderURL, watchPendingNotice)
 	}
 	if !strings.Contains(monitorIv, "45") {
 		t.Fatalf("allowlisted monitor_interval kv lost: %q", monitorIv)

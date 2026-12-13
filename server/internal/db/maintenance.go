@@ -558,6 +558,21 @@ var redactSchemaPolicies = map[string]redactTablePolicy{
 	"server_aliases": {
 		keepCols: map[string]bool{"account_id": true, "service_name": true, "alias": true, "updated_at": true},
 	},
+	"order_watch_accounts": {
+		keepCols: map[string]bool{"account_id": true, "seeded_at": true, "account_fp": true},
+	},
+	"order_watch_orders": {
+		keepCols: map[string]bool{
+			"account_id": true, "order_id": true, "order_date": true, "expiration_date": true,
+			"summary": true, "price_text": true, "status": true, "steps_json": true,
+			"events_json": true, "followup_seeded": true, "terminal": true, "updated_at": true,
+		},
+		// order_url 及包含链接文本的 pending_notice 可能带 OVH 免登 orderPassword 查询参数，脱敏版必须清除
+		clearCols: map[string]bool{
+			"order_url":      true,
+			"pending_notice": true,
+		},
+	},
 	"catalogs":               {clearTable: true},
 	"telegram_order_buttons": {clearTable: true},
 	"telegram_updates":       {clearTable: true},
@@ -573,6 +588,7 @@ var allowedRedactedKVKeys = map[string]bool{
 	"vps_check_interval":       true,
 	"vps_monitor_stopped":      true,
 	"update_last_notified_tag": true,
+	"ignored_update_version":   true,
 }
 
 func tableExists(ctx context.Context, rawDB *sql.DB, table string) (bool, error) {

@@ -17,6 +17,10 @@ import { AccountChip } from "@/components/common/AccountChip";
 import { EmptyState } from "@/components/common/EmptyState";
 import { DashboardArt } from "@/components/illustrations/DashboardArt";
 import { cn } from "@/lib/utils";
+import { useServers } from "@/hooks/use-servers";
+import { useAvailability } from "@/hooks/use-availability";
+import { mergeStockPlans, stockPlanName } from "@/lib/stock-plans";
+import type { PurchaseHistory } from "@/hooks/use-history";
 
 /**
  * 仪表盘:
@@ -70,7 +74,7 @@ function Kpi({
   const body = (
     <div className="flex items-start gap-3">
       <div className="min-w-0 flex-1">
-        <div className={cn("text-[13px] leading-snug line-clamp-2 sm:line-clamp-1 break-words", brand ? "text-white/85" : "text-muted-foreground")} title={label}>{label}</div>
+        <div className={cn("text-[13px] leading-snug truncate", brand ? "text-white/85" : "text-muted-foreground")} title={label}>{label}</div>
         <div
           className={cn(
             "mt-2 text-[28px] leading-8 font-semibold tabular-nums tracking-tight",
@@ -83,16 +87,17 @@ function Kpi({
         {sub && (
           <div
             className={cn(
-              "mt-3 inline-flex items-center gap-1 text-[12px] transition-colors truncate max-w-full",
+              "mt-3 flex items-center gap-1 text-[12px] transition-colors max-w-full min-w-0",
               brand ? "text-white/80 group-hover:text-white" : "text-muted-foreground group-hover:text-primary",
             )}
           >
-            {sub}
+            {/* 省略号只在块级文本上生效:文字单独包一层 truncate,箭头不跟着被裁 */}
+            <span className="truncate min-w-0">{sub}</span>
             {to && <ArrowRight className="w-3 h-3 shrink-0" />}
           </div>
         )}
       </div>
-      <span className={cn("hidden min-[360px]:flex w-9 h-9 sm:w-11 sm:h-11 rounded-full items-center justify-center shrink-0 [&_svg]:w-4 [&_svg]:h-4 sm:[&_svg]:w-5 sm:[&_svg]:h-5", KPI_TILE[tone])}>{icon}</span>
+      <span className={cn("hidden min-[420px]:flex w-9 h-9 sm:w-11 sm:h-11 rounded-full items-center justify-center shrink-0 [&_svg]:w-4 [&_svg]:h-4 sm:[&_svg]:w-5 sm:[&_svg]:h-5", KPI_TILE[tone])}>{icon}</span>
     </div>
   );
   return (
@@ -129,12 +134,13 @@ function StatusLine({
   unknown?: boolean;
 }) {
   return (
-    <div className="flex items-center gap-3 py-2.5">
+    // 卡片窄时(英文 1024 宽)标签保持完整,状态徽标换到下一行靠右,不把标签挤成半个词
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
       <span className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center text-muted-foreground shrink-0">{icon}</span>
-      <span className="flex-1 min-w-0 text-[13px] truncate">{label}</span>
+      <span className="flex-1 min-w-[7.5rem] text-[13px] leading-snug">{label}</span>
       <span
         className={cn(
-          "inline-flex items-center gap-1.5 h-6 px-2 rounded-full text-[11.5px] whitespace-nowrap",
+          "ml-auto inline-flex items-center gap-1.5 h-6 px-2 rounded-full text-[11.5px] whitespace-nowrap",
           unknown ? "bg-muted text-muted-foreground" : on ? "bg-success/10 text-success" : "bg-warning/[.12] text-warning",
         )}
       >
@@ -221,19 +227,17 @@ const ORDER_VALIDITY_MS = 15 * 24 * 60 * 60 * 1000;
  * 待付款订单:抢到但还没付款的订单会在到期后作废,这是最不能错过的一件事。
  * 直接在仪表盘列出来并提供「支付」(与抢购历史同一套预检 + 确认流程);没有待付款订单时不显示。
  */
-function UnpaidOrders() {
-  const { t } = useTranslation();
-  const history = useHistory();
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(id);
-  }, []);
-  const rows = (history.data || [])
+/** 还能付款的订单:已下单、待付款(或状态未读到)、未过付款期限。与抢购历史的「待付款」口径一致。 */
+function payableUnpaid(history: PurchaseHistory[] | undefined, now: number) {
+  return (history || [])
     .filter((h) => h.status === "success" && Number(h.orderId) > 0 && !!h.accountId && (!h.orderStatus || h.orderStatus === "notPaid"))
     .map((h) => ({ h, left: (h.expirationTime ? new Date(h.expirationTime).getTime() : new Date(h.purchaseTime).getTime() + ORDER_VALIDITY_MS) - now }))
     .filter((r) => r.left > 0)
     .sort((a, b) => a.left - b.left);
+}
+
+function UnpaidOrders({ rows }: { rows: { h: PurchaseHistory; left: number }[] }) {
+  const { t } = useTranslation();
   if (rows.length === 0) return null;
   const fmtLeft = (ms: number) => {
     const m = Math.floor(ms / 60_000);
@@ -297,6 +301,19 @@ export function DashboardPearl() {
   const update = useUpdateCheck();
 
   const s = stats.data;
+  // 待付款 = 现在还能付款的单(与抢购历史、待付款横幅共用同一个 60s 时钟)
+  const history = useHistory();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const unpaidRows = payableUnpaid(history.data, now);
+  const unpaidNow = unpaidRows.length;
+  // 型号数与服务器列表同一口径:目录型号 + 库存里出现的预上架型号
+  const servers = useServers();
+  const avail = useAvailability();
+  const modelCount = servers.data ? mergeStockPlans(servers.data, avail.data).length : s?.totalServers;
   const unknown = stats.isError || stats.isPending;
   const num = (v: number | undefined) => (stats.isPending ? "…" : stats.isError || v === undefined ? "—" : <CountUp value={v} />);
   const recentQueue = (queue.data || []).slice(0, 6);
@@ -358,17 +375,25 @@ export function DashboardPearl() {
         </div>
       </Card>
 
-      <UnpaidOrders />
+      <UnpaidOrders rows={unpaidRows} />
 
       <div className="bw-stagger grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
         <Kpi tone="brand" icon={<ListChecks className="w-5 h-5" />} label={t("dashboard.kpi.activeQueues")} value={num(s?.activeQueues)} sub={t("dashboard.kpi.viewQueue")} to="/queue" />
-        <Kpi tone="green" icon={<CheckCircle2 className="w-5 h-5" />} label={t("dashboard.kpi.purchaseSuccess")} value={num(s?.purchaseSuccess)} sub={t("dashboard.kpi.viewHistory")} to="/history" emphasis={s?.purchaseSuccess ? "success" : undefined} />
+        <Kpi
+          tone="green"
+          icon={<CheckCircle2 className="w-5 h-5" />}
+          label={t("dashboard.kpi.purchaseSuccess")}
+          value={num(s?.purchaseSuccess)}
+          sub={t("dashboard.kpi.unpaidNow", { n: unpaidNow })}
+          to="/history"
+          emphasis={unpaidNow > 0 ? "success" : undefined}
+        />
         <Kpi tone="red" icon={<XCircle className="w-5 h-5" />} label={t("dashboard.kpi.purchaseFailed")} value={num(s?.purchaseFailed)} sub={t("dashboard.kpi.viewHistory")} to="/history" emphasis={s?.purchaseFailed ? "danger" : undefined} />
         <Kpi
           tone="blue"
           icon={<Server className="w-5 h-5" />}
           label={t("dashboard.kpi.totalServers")}
-          value={num(s?.totalServers)}
+          value={num(modelCount)}
           sub={<>{t("dashboard.kpi.available")} {num(s?.availableServers)}</>}
           to="/servers"
         />
@@ -400,11 +425,12 @@ export function DashboardPearl() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-mono text-[13px] font-semibold truncate">{q.planCode}</span>
+                      <span className="text-[13px] font-semibold truncate shrink-0 max-w-full" title={q.planCode}>{q.planName || stockPlanName(q.planCode) || <span className="font-mono">{q.planCode}</span>}</span>
                       <span className="font-mono text-[11px] text-muted-foreground uppercase shrink-0">{q.datacenter}</span>
                     </div>
                   </div>
-                  <AccountChip accountId={q.accountId} className="hidden sm:inline-flex" />
+                  {/* 账户名太长时截断,不挤掉型号名 */}
+                  <AccountChip accountId={q.accountId} className="hidden sm:inline-flex max-w-[40%]" truncate />
                   <span className="inline-flex items-center gap-1.5 h-6 px-2 rounded-full bg-muted/70 text-[11.5px] text-muted-foreground whitespace-nowrap">
                     <StatusDot tone={QUEUE_TONE[q.status] ?? "muted"} size="xs" pulse={q.status === "running"} />
                     {t(`queue.status.${q.status}`, { defaultValue: q.status })}

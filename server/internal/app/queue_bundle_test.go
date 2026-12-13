@@ -397,3 +397,121 @@ func TestBundleEditNeverSilentlyEnablesAutoPayOnAutoIncludedSiblings(t *testing.
 		}
 	}
 }
+
+// 验证 ReplaceQueueWithGroupLimit 单事务写入权威上限（不受排在末尾的 completed 成员旧上限污染，且支持首次 UPSERT 登记），
+// ListQueue 纯只读不写库，仅启动 ReconcileOrderGroupLimits 自愈历史上限偏差。
+func TestOrderGroupLimitAtomicReplaceAndStartupSelfHeal(t *testing.T) {
+	// 场景 A：尚未在 queue_order_groups 登记的组从 1 扩到 2 后，持旧上限 1 的在途 worker 认领必须返回 ErrGroupLimitChanged
+	u1 := task("u1", "fra", "running")
+	u1.OrderGroup, u1.GroupLimit = "grp-unregistered", 1
+	sUnreg := bundleState(t, []types.QueueItem{u1})
+	staleWorkerCopy := u1 // 旧上限 1
+
+	if _, err := sUnreg.UpdateQueueBundle(BundleUpdate{
+		IDs:         []string{"u1"},
+		Total:       2,
+		Datacenters: []string{"fra"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := sUnreg.DB.ClaimQueueOrder(staleWorkerCopy); !errors.Is(err, db.ErrGroupLimitChanged) || ok {
+		t.Fatalf("stale worker with limit=1 must fail with ErrGroupLimitChanged after unregistered group expanded to 2: ok=%v err=%v", ok, err)
+	}
+	for _, it := range sUnreg.Queue {
+		if ok, err := sUnreg.DB.ClaimQueueOrder(it); err != nil || !ok {
+			t.Fatalf("updated task with limit=2 must claim cleanly: ok=%v err=%v", ok, err)
+		}
+		_ = sUnreg.DB.ReleaseQueueOrder(it)
+	}
+
+	// 场景 B：同组合计从 3 降到 2，且已完成成员（保留历史 GroupLimit=3）排在队列最后，
+	// 数据库注册上限必须以活动成员新上限 2 为准，活动任务认领不得报 ErrGroupLimitChanged
+	r1 := task("r1", "fra", "running")
+	r1.OrderGroup, r1.GroupLimit = "grp-completed-tail", 3
+	r2 := task("r2", "gra", "paused")
+	r2.OrderGroup, r2.GroupLimit = "grp-completed-tail", 3
+	doneTail := task("done-tail", "fra", "completed")
+	doneTail.OrderGroup, doneTail.GroupLimit = "grp-completed-tail", 3
+
+	sTail := bundleState(t, []types.QueueItem{r1, r2, doneTail})
+	if ok, err := sTail.DB.ClaimQueueOrder(doneTail); err != nil || !ok {
+		t.Fatalf("seed completed claim: ok=%v err=%v", ok, err)
+	}
+	if err := sTail.DB.MarkQueueOrder(doneTail, "ordered"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sTail.UpdateQueueBundle(BundleUpdate{
+		IDs:         []string{"r1", "r2", "done-tail"},
+		Total:       2,
+		Datacenters: []string{"fra", "gra"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var activeAfter []types.QueueItem
+	var completedAfter types.QueueItem
+	for _, it := range sTail.Queue {
+		if it.Status == "completed" {
+			completedAfter = it
+		} else {
+			activeAfter = append(activeAfter, it)
+		}
+	}
+	if completedAfter.GroupLimit != 3 {
+		t.Fatalf("completed row must retain historical GroupLimit=3, got %+v", completedAfter)
+	}
+	if len(activeAfter) == 0 || activeAfter[0].GroupLimit != 2 {
+		t.Fatalf("active row must have GroupLimit=2, got %+v", activeAfter)
+	}
+	if ok, err := sTail.DB.ClaimQueueOrder(activeAfter[0]); err != nil || !ok {
+		t.Fatalf("active task claim failed (trailing completed row must not poison registered limit to 3): ok=%v err=%v", ok, err)
+	}
+	_ = sTail.DB.ReleaseQueueOrder(activeAfter[0])
+
+	// 场景 C：普通 ListQueue 只读不改库；仅受控启动 ReconcileOrderGroupLimits 自愈历史上限偏差（且同样不被末尾 completed 污染）
+	if _, _, err := sTail.DB.SetOrderGroupLimit("grp-completed-tail", 19); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sTail.DB.ListQueue(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := sTail.DB.ClaimQueueOrder(activeAfter[0]); !errors.Is(err, db.ErrGroupLimitChanged) || ok {
+		t.Fatalf("plain ListQueue must stay read-only and not mutate queue_order_groups: ok=%v err=%v", ok, err)
+	}
+	if err := sTail.DB.ReconcileOrderGroupLimits(); err != nil {
+		t.Fatalf("ReconcileOrderGroupLimits failed: %v", err)
+	}
+	if ok, err := sTail.DB.ClaimQueueOrder(activeAfter[0]); err != nil || !ok {
+		t.Fatalf("ReconcileOrderGroupLimits should have healed registered limit to active 2: ok=%v err=%v", ok, err)
+	}
+	_ = sTail.DB.ReleaseQueueOrder(activeAfter[0])
+
+	// 场景 D：整单从 3 缩到 1（已完成的 1 单已满额，所有未完成活动成员全部被移除，组内仅剩 completed 成员且保留历史 GroupLimit=3），
+	// 随后其他队列改动触发普通 SaveQueue 以及重启 ReconcileOrderGroupLimits 时，绝不能把 queue_order_groups 上限从 1 倒退回 3！
+	inFlightBeforeShrink := activeAfter[0] // 仍携带旧上限 2 的在途 worker 副本
+	if _, err := sTail.UpdateQueueBundle(BundleUpdate{
+		IDs:         []string{"done-tail"},
+		Total:       1,
+		Datacenters: []string{"fra"},
+	}); err != nil {
+		t.Fatalf("shrink bundle to already-completed 1 failed: %v", err)
+	}
+	// 触发一次普通 SaveQueue（例如新增一条无关任务）与一次启动 ReconcileOrderGroupLimits
+	sTail.QueueMu.Lock()
+	sTail.Queue = append(sTail.Queue, task("other-unrelated", "rbx", "running"))
+	sTail.QueueMu.Unlock()
+	if err := sTail.SaveQueue(); err != nil {
+		t.Fatalf("SaveQueue after shrink to completed-only failed: %v", err)
+	}
+	if err := sTail.DB.ReconcileOrderGroupLimits(); err != nil {
+		t.Fatalf("ReconcileOrderGroupLimits on completed-only group failed: %v", err)
+	}
+	if ok, err := sTail.DB.ClaimQueueOrder(inFlightBeforeShrink); !errors.Is(err, db.ErrGroupLimitChanged) || ok {
+		t.Fatalf("completed-only group must keep shrunk max_orders=1 and reject stale worker: ok=%v err=%v", ok, err)
+	}
+	probeLimit1 := completedAfter
+	probeLimit1.ID = "probe-extra"
+	probeLimit1.GroupLimit = 1
+	if ok, err := sTail.DB.ClaimQueueOrder(probeLimit1); err != nil || ok {
+		t.Fatalf("shrunk max_orders=1 with 1 already-ordered claim must grant 0 extra claims: ok=%v err=%v", ok, err)
+	}
+}

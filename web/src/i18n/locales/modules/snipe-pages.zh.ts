@@ -463,7 +463,7 @@ export const snipePagesZh = {
   orderTrack: {
     title: "订单状态",
     description: "OVH 订单的付款与交付进度，进行中的订单每分钟自动刷新",
-    filter: { all: "全部", active: "进行中", unpaid: "待付款", delivered: "已交付", cancelled: "已取消" },
+    filter: { all: "全部", active: "进行中", unpaid: "待付款", delivered: "已交付", cancelled: "已取消 / 已过期" },
     search: "搜索订单号或商品",
     empty: "这个账户最近没有订单",
     emptyFiltered: "没有符合条件的订单",
@@ -500,6 +500,9 @@ export const snipePagesZh = {
     trackFailed: "交付进度读取失败：{{detail}}",
     followUpFailed: "OVH 交付步骤接口（测试版）暂时读不到：{{detail}}",
     showTimeline: "查看进度记录",
+    trackOrder: "跟踪订单",
+    trackNumber: "跟踪订单 #{{id}}",
+    originalAccount: "使用原下单账户读取付款状态和交付记录。",
     hideTimeline: "收起记录",
     noTimeline: "OVH 还没有记录",
     open: "在 OVH 查看",
@@ -577,6 +580,10 @@ export const snipePagesZh = {
       m: "{{m}}分",
     },
     st: {
+      expired: {
+        label: "已过期未付款",
+        title: "超过付款期限仍未付款，订单已作废；需要的话请重新下单",
+      },
       notPaid: {
         label: "待付款",
         title: "订单已创建,尚未付款;倒计时结束前未付款会作废",
@@ -629,7 +636,8 @@ export const snipePagesZh = {
       totalServers: "服务器总数",
       available: "可用",
       viewServers: "查看服务",
-      purchaseSuccess: "下单成功(待付款)",
+      purchaseSuccess: "下单成功",
+      unpaidNow: "待付款 {{n}} 单",
       wonCount: "胜 {{n}} 单",
       purchaseFailed: "下单失败",
       viewHistory: "查看历史",

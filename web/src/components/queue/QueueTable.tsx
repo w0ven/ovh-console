@@ -5,9 +5,10 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { StatusDot } from "@/components/common/StatusDot";
 import { AccountChip } from "@/components/common/AccountChip";
+import { OrderTrackingButton } from "@/components/account/OrderTrackingButton";
 import { TimingChip } from "@/components/common/TimingChip";
 import { OrderDurationLabel } from "@/components/queue/OrderDurationField";
-import { describeOptionCodes } from "@/lib/option-groups";
+import { describeOptionCodes, describeOptionCodesShort } from "@/lib/option-groups";
 import { fmtDateTime } from "@/i18n/format";
 import { useSetQueueAutoPay, useUpdateQueueBundle, type PurchaseTiming, type QueueItem } from "@/hooks/use-queue";
 import { useConfirm } from "@/components/common/ConfirmDialog";
@@ -22,6 +23,7 @@ import { useServers } from "@/hooks/use-servers";
 import { useAccounts, useDefaultAccount } from "@/hooks/use-accounts";
 import { fqnMatchesOption, useAvailabilityByEndpoints, variantDcStatus, variantsForPlan } from "@/hooks/use-availability";
 import { isOrderable } from "@/lib/availability";
+import { stockPlanName } from "@/lib/stock-plans";
 import { apiDatacenterCode } from "@/lib/datacenters";
 import { endpointRegion } from "@/lib/ovh-regions";
 
@@ -91,6 +93,18 @@ function SettingsCell({ item }: { item: QueueItem }) {
   );
 }
 
+function CompletedOrderLinks({ item }: { item: QueueItem }) {
+  const { t } = useTranslation();
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2">
+      <Link to="/history" className="font-medium underline-offset-4 hover:underline">
+        {item.orderId ? t("queue.orderRecord", { id: item.orderId }) : t("queue.viewHistory")}
+      </Link>
+      <OrderTrackingButton accountId={item.accountId} orderId={item.orderId} />
+    </span>
+  );
+}
+
 /** 进度:下一次尝试 / 终态说明,加上一轮结论、派发耗时与失败次数。 */
 function ProgressCell({ item, timing, intervalEditor }: { item: QueueItem; timing?: PurchaseTiming; intervalEditor?: ReactNode }) {
   const { t } = useTranslation();
@@ -98,9 +112,7 @@ function ProgressCell({ item, timing, intervalEditor }: { item: QueueItem; timin
     item.status === "failed" ? (
       t("queue.stoppedRetrying")
     ) : item.status === "completed" ? (
-      <Link to="/history" className="font-medium text-foreground underline-offset-4 hover:underline">
-        {item.orderId ? t("queue.orderRecord", { id: item.orderId }) : t("queue.viewHistory")}
-      </Link>
+      <CompletedOrderLinks item={item} />
     ) : item.status === "paused" ? (
       t(item.stopReason ? `queue.${item.stopReason}` : "queue.waitingResume")
     ) : item.orderPhase === "waitingQuota" ? (
@@ -363,9 +375,7 @@ function ProgressMain({ item, intervalEditor }: { item: QueueItem; intervalEdito
     item.status === "failed" ? (
       t("queue.stoppedRetrying")
     ) : item.status === "completed" ? (
-      <Link to="/history" className="font-medium text-primary underline-offset-4 hover:underline">
-        {item.orderId ? t("queue.orderRecord", { id: item.orderId }) : t("queue.viewHistory")}
-      </Link>
+      <CompletedOrderLinks item={item} />
     ) : item.status === "paused" ? (
       t(item.stopReason ? `queue.${item.stopReason}` : "queue.waitingResume")
     ) : item.orderPhase === "waitingQuota" ? (
@@ -451,7 +461,7 @@ function RowMenu({ item, onEdit, onDelete, onBuyAgain }: Pick<QueueRowProps, "it
 
 const PAGE_SIZE = 20;
 
-const SWITCH_CLS = "data-[state=checked]:bg-success data-[state=unchecked]:bg-input";
+const SWITCH_CLS = "data-[state=checked]:bg-success";
 
 /**
  * 行内主操作(参考交易机器人面板):运行 / 暂停用开关,开 = 抢购中,关 = 已暂停,一下切换;
@@ -800,10 +810,10 @@ function OrderTableRow({ bundle, name, stock, rowProps, onGroupAction, busy, onO
           {rep.autoPay && <Chip tone="warning">{t("queue.autoPayChip")}</Chip>}
           {rep.preorder && <Chip tone="info">{t("queue.preorderBadge")}</Chip>}
         </div>
-        <div className="mt-0.5 text-[12px] text-muted-foreground truncate" title={rep.options?.join("\n")}>
+        <div className="mt-0.5 text-[12px] leading-snug text-muted-foreground line-clamp-2 break-words" title={rep.options && rep.options.length > 0 ? describeOptionCodes(rep.options) : undefined}>
           <OrderDurationLabel value={rep.duration} />
           {" · "}
-          {rep.options && rep.options.length > 0 ? describeOptionCodes(rep.options) : t("history.defaultOptions")}
+          {rep.options && rep.options.length > 0 ? describeOptionCodesShort(rep.options) : t("history.defaultOptions")}
         </div>
         <div className="sm:hidden mt-1.5 flex flex-wrap items-center gap-1.5">
           {dcPills}
@@ -820,7 +830,8 @@ function OrderTableRow({ bundle, name, stock, rowProps, onGroupAction, busy, onO
         </div>
         {sum.limit ? <div className="mt-1 text-[11.5px] text-muted-foreground">{t("queue.groupLimit", { n: sum.limit })}</div> : null}
       </td>
-      <td className="hidden 2xl:table-cell px-2 py-3"><AccountChip accountId={rep.accountId} /></td>
+      {/* 账户名可能很长(如邮箱):在列内截断,悬停看全名,不再盖住右边的「已下单」 */}
+      <td className="hidden 2xl:table-cell px-2 py-3 max-w-0"><AccountChip accountId={rep.accountId} className="max-w-full" truncate /></td>
       <td className="hidden xl:table-cell px-2 py-3 text-[12.5px] tabular-nums whitespace-nowrap">
         <div>
           <span className={done > 0 ? "text-success font-semibold" : "text-foreground/70 font-medium"}>{done}</span>
@@ -1037,7 +1048,15 @@ function OrderDetailDialog({
   const resumable = items.filter((i) => i.status === "paused" && i.stopReason !== "groupComplete");
   return (
     <Dialog open onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="w-[95vw] sm:max-w-3xl max-h-[88vh] overflow-hidden flex flex-col">
+      <DialogContent
+        className="w-[95vw] sm:max-w-3xl max-h-[88vh] overflow-hidden flex flex-col outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0"
+        // 打开时焦点放在弹窗本身,不落到第一个控件(自动付款开关)上:
+        // 否则鼠标点开也会显示一个空的方形焦点框。Tab 仍从弹窗内第一个控件开始。
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          (e.currentTarget as HTMLElement | null)?.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex flex-wrap items-baseline gap-2 pr-6">
             {name || <span className="font-mono">{rep.planCode}</span>}
@@ -1181,6 +1200,8 @@ export function QueueTable({
     }
     return m;
   }, [catalog.data, items]);
+  // 目录里找不到(例如别的账户、别的区的型号)时按型号代码推出商品名,避免同一类机器有的显示名字、有的显示代码
+  const nameOf = (code: string) => names.get(code) || stockPlanName(code) || undefined;
   // 按任务 ID 记住打开的是哪一单:切换自动付款会改变合并键,弹窗不能因此关掉
   const [openId, setOpenId] = useState<string | null>(null);
   const openBundle = openId ? bundles.find((b) => b.items.some((i) => i.id === openId)) || null : null;
@@ -1210,7 +1231,7 @@ export function QueueTable({
                 <span className="inline-flex items-center gap-1 font-normal text-[11.5px] text-success"><span className="w-1.5 h-1.5 rounded-full bg-success" />{t("queue.bundle.inStock")}</span>
               </span>
             </th>
-            <th className="hidden 2xl:table-cell w-[112px] px-2 py-2 font-medium">{t("queue.table.account")}</th>
+            <th className="hidden 2xl:table-cell w-[176px] px-2 py-2 font-medium">{t("queue.table.account")}</th>
             <th className="hidden xl:table-cell w-[68px] px-2 py-2 font-medium">{t("queue.table.progress")}</th>
             <th className="hidden sm:table-cell w-[124px] px-2 py-2 font-medium">{t("queue.table.status")}</th>
             <th className="w-[56px] sm:w-[60px] px-2 py-2 font-medium">{t("queue.table.switch")}</th>
@@ -1219,7 +1240,7 @@ export function QueueTable({
         </thead>
         <tbody className="divide-y divide-border/70">
           {shown.map((b) => (
-            <OrderTableRow key={b.key} bundle={b} name={names.get(b.items[0].planCode)} stock={stockOf(b)} rowProps={rowProps} onGroupAction={onGroupAction} busy={busy} onOpen={() => setOpenId(b.items[0].id)} onEdit={onBundleEdit} onDelete={onBundleDelete} />
+            <OrderTableRow key={b.key} bundle={b} name={nameOf(b.items[0].planCode)} stock={stockOf(b)} rowProps={rowProps} onGroupAction={onGroupAction} busy={busy} onOpen={() => setOpenId(b.items[0].id)} onEdit={onBundleEdit} onDelete={onBundleDelete} />
           ))}
         </tbody>
       </table>
@@ -1261,7 +1282,7 @@ export function QueueTable({
       </div>
       <OrderDetailDialog
         bundle={openBundle}
-        name={openBundle ? names.get(openBundle.items[0].planCode) : undefined}
+        name={openBundle ? nameOf(openBundle.items[0].planCode) : undefined}
         rowProps={rowProps}
         onGroupAction={onGroupAction}
         onBundleDelete={onBundleDelete}

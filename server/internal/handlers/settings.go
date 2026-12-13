@@ -29,8 +29,6 @@ func SaveSettings(state *app.State) gin.HandlerFunc {
 			return
 		}
 
-		prev := state.Config.Get()
-
 		// 凭据去空白（前端粘贴时常带空格/换行，会导致 OVH 签名失败 "Invalid signature"）
 		newCfg.AppKey = strings.TrimSpace(newCfg.AppKey)
 		newCfg.AppSecret = strings.TrimSpace(newCfg.AppSecret)
@@ -61,7 +59,8 @@ func SaveSettings(state *app.State) gin.HandlerFunc {
 		newCfg.DefaultRetryInterval = types.ClampRetryInterval(newCfg.DefaultRetryInterval, types.DefaultTaskRetryInterval)
 		newCfg.QuickOrderRetryInterval = types.ClampRetryInterval(newCfg.QuickOrderRetryInterval, types.DefaultQuickRetryInterval)
 
-		if err := state.Config.Set(newCfg); err != nil {
+		prev, _, err := state.Config.MergeAndSet(newCfg)
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": ovh.Explain(err)})
 			return
 		}

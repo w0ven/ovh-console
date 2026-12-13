@@ -24,6 +24,8 @@ import (
 
 const maxTrackingDetails = 20
 
+var trackingNow = time.Now
+
 type trackingStep struct {
 	Step    string            `json:"step"`
 	Status  string            `json:"status"`
@@ -74,14 +76,33 @@ func GetOrderTracking(state *app.State) gin.HandlerFunc {
 		}
 		resp := gin.H{"accountId": acc.ID, "orderId": id, "status": status, "steps": []trackingStep{}, "details": []trackingDetail{}}
 
-		// go-ovh 的 Client 不能并发使用:两路并行读取各用一个独立 client(共享 transport 连接池)
+		// go-ovh 的 Client 不能并发使用:并行读取各用一个独立 client(共享 transport 连接池)
 		detailClient, err := state.OVH.IsolatedClientForAccount(acc)
 		if err != nil {
 			noOVHRespAccount(c)
 			return
 		}
+		var metaClient *ovhsdk.Client
+		if status == "notPaid" {
+			metaClient, _ = state.OVH.IsolatedClientForAccount(acc)
+		}
 		var wg sync.WaitGroup
 		var mu sync.Mutex
+		if metaClient != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var meta struct {
+					ExpirationDate string `json:"expirationDate"`
+				}
+				if err := metaClient.GetWithContext(ctx, base, &meta); err == nil && meta.ExpirationDate != "" {
+					eff := effectiveOrderStatus(status, meta.ExpirationDate, trackingNow())
+					mu.Lock()
+					resp["status"] = eff
+					mu.Unlock()
+				}
+			}()
+		}
 		wg.Add(2)
 		go func() {
 			defer wg.Done()

@@ -62,6 +62,16 @@ const pack: MaintDialogsPack = {
       applyBtn: "Request retraction",
     },
     renewal: {
+      options: {
+        title: "Add-on renewals",
+        loading: "Loading add-on services…",
+        empty: "OVH returned no add-on services.",
+        unknown: "Renewal mode unknown",
+        enable: "Enable auto-renewal",
+        confirm: "Enable auto-renewal for {{name}}? OVH will renew it on its existing schedule and charge any applicable fees.",
+        updated: "Auto-renewal is active for this add-on.",
+        unverified: "OVH accepted the request. Refresh to confirm the renewal status.",
+      },
       title: "Change renewal policy",
       currentPrefix: "Current: ",
       mode: {
@@ -360,6 +370,16 @@ const pack: MaintDialogsPack = {
         mem: "Memory",
         disk: "Disks",
         dc: "Datacenter",
+      },
+      location: {
+        rack: "Rack", unknown: "Unknown", hidden: "Hidden", serverNumber: "Server {{n}}",
+        compare: "Compare with another server", title: "Compare server locations", description: "Compare the datacenter and physical rack IDs reported by OVH for this account.",
+        current: "Current server", other: "Comparison server", select: "Select another server",
+        sameRack: "Same datacenter and rack", differentRack: "Same datacenter, different racks", rackUnknown: "Same datacenter, rack unknown",
+        differentDc: "Different datacenter IDs", dcUnknown: "Datacenter unknown — cannot compare",
+        sharedSite: "Both servers are in the same datacenter. This is not an off-site backup.",
+        distinctCodes: "Different datacenter IDs do not guarantee different cities or campuses.",
+        missingDc: "Both datacenter IDs are needed. A rack ID alone cannot establish the location.",
       },
       cpuCoresThreads: "{{name}} ({{cores}} cores/{{threads}} threads)",
       ipTitle: "IP addresses",

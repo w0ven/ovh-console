@@ -1,6 +1,7 @@
 import { OrderPaymentButton } from "@/components/account/OrderPaymentButton";
+import { OrderTrackingButton } from "@/components/account/OrderTrackingButton";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { describeOptionCodes } from "@/lib/option-groups";
+import { describeOptionCodes, describeOptionCodesShort } from "@/lib/option-groups";
 import { OrderDurationLabel } from "@/components/queue/OrderDurationField";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { createFileRoute } from "@tanstack/react-router";
@@ -42,13 +43,23 @@ import {
  * 这才是用户真正关心的:「下单成功」只说明订单建了,付没付、过没过期,看这里。
  * 文案键存 history.st.*,渲染处用 t() 出译文。
  */
-function orderStatusView(item: PurchaseHistory): {
+const EXPIRED_STATUS_KEY = "history.st.expired.label";
+
+function orderStatusView(item: PurchaseHistory, now: number = Date.now()): {
   labelKey: string;
   tone: "success" | "warning" | "danger" | "info" | "default";
   paid: boolean;
   closed: boolean;
   titleKey: string;
 } {
+  // OVH 对没付款就过期的订单仍返回 notPaid(官方控制台显示为已取消/过期)。
+  // 过了付款期限就按「已过期未付款」显示,状态筛选、排序和仪表盘口径与订单状态页一致。
+  if (item.status === "success" && (!item.orderStatus || item.orderStatus === "notPaid")) {
+    const exp = getExpirationMs(item);
+    if (exp !== null && exp <= now) {
+      return { labelKey: EXPIRED_STATUS_KEY, tone: "default", paid: false, closed: true, titleKey: "history.st.expired.title" };
+    }
+  }
   switch (item.orderStatus) {
     case "notPaid":
       return { labelKey: "history.st.notPaid.label", tone: "warning", paid: false, closed: false, titleKey: "history.st.notPaid.title" };
@@ -73,7 +84,7 @@ function orderStatusView(item: PurchaseHistory): {
 import { comparePrices, currencyUnknownHint } from "@/lib/money";
 
 const HISTORY_STATUS_ORDER = [
-  "history.st.notPaid.label", "history.st.documentsRequested.label", "history.st.checking.label",
+  "history.st.notPaid.label", "history.st.expired.label", "history.st.documentsRequested.label", "history.st.checking.label",
   "history.st.delivering.label", "history.st.delivered.label", "history.uncertain",
   "history.st.cancelling.label", "history.st.cancelled.label", "history.failed",
   "history.st.unknown.label", "history.st.notFound.label",
@@ -104,10 +115,10 @@ export function normalizeHistoryModel(planCode?: string): string {
   return (planCode || "").trim();
 }
 
-export function getAvailableStatusOptions(items: PurchaseHistory[], selected: string[]) {
+export function getAvailableStatusOptions(items: PurchaseHistory[], selected: string[], now: number = Date.now()) {
   const counts = new Map<string, number>();
   for (const item of items) {
-    const key = historyStatusKey(item);
+    const key = historyStatusKey(item, now);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   for (const value of selected) if (!counts.has(value)) counts.set(value, 0);
@@ -159,10 +170,11 @@ export function filterAndSortHistory(
   { search, statusFilter, modelFilter = [], dcFilter = [], sort }: {
     search: string; statusFilter: string[]; modelFilter?: string[]; dcFilter?: string[]; sort: HistorySort;
   },
+  now: number = Date.now(),
 ): PurchaseHistory[] {
   const query = search.trim().toLowerCase();
   return items.filter((item) => {
-    if (statusFilter.length > 0 && !statusFilter.includes(historyStatusKey(item))) return false;
+    if (statusFilter.length > 0 && !statusFilter.includes(historyStatusKey(item, now))) return false;
     if (modelFilter.length > 0 && !modelFilter.includes(normalizeHistoryModel(item.planCode))) return false;
     if (dcFilter.length > 0 && !dcFilter.includes(normalizeHistoryDc(item.datacenter))) return false;
     return !query || `${item.planCode} ${item.datacenter} ${item.orderId || ""}`.toLowerCase().includes(query);
@@ -175,18 +187,18 @@ export function filterAndSortHistory(
     if (sort === "timeDesc") return newestFirst;
     if (sort.startsWith("price")) return comparePrices(a.price?.withTax, b.price?.withTax, dir) || newestFirst;
     if (sort.startsWith("remaining")) {
-      return compareTimestamps(getCountdownExpirationMs(a), getCountdownExpirationMs(b), dir) || newestFirst;
+      return compareTimestamps(getCountdownExpirationMs(a, now), getCountdownExpirationMs(b, now), dir) || newestFirst;
     }
     const byField = sort.startsWith("status")
-      ? historyStatusRank(historyStatusKey(a)) - historyStatusRank(historyStatusKey(b))
+      ? historyStatusRank(historyStatusKey(a, now)) - historyStatusRank(historyStatusKey(b, now))
       : (sort.startsWith("model") ? normalizeHistoryModel(a.planCode) : normalizeHistoryDc(a.datacenter))
         .localeCompare(sort.startsWith("model") ? normalizeHistoryModel(b.planCode) : normalizeHistoryDc(b.datacenter), undefined, { numeric: true, sensitivity: "base" });
     return (dir === "asc" ? byField : -byField) || newestFirst;
   });
 }
 
-function historyStatusKey(item: PurchaseHistory): string {
-  return item.status === "success" ? orderStatusView(item).labelKey : `history.${item.status}`;
+function historyStatusKey(item: PurchaseHistory, now: number = Date.now()): string {
+  return item.status === "success" ? orderStatusView(item, now).labelKey : `history.${item.status}`;
 }
 
 function ColumnMultiFilter({ label, allLabel, totalCount, options, selected, onToggle, onClear }: {
@@ -302,8 +314,8 @@ function getExpirationMs(item: PurchaseHistory): number | null {
   return parseTimeMs(item.expirationTime) ?? (purchaseMs !== null ? purchaseMs + ORDER_VALIDITY_MS : null);
 }
 
-function getCountdownExpirationMs(item: PurchaseHistory): number | null {
-  const st = orderStatusView(item);
+function getCountdownExpirationMs(item: PurchaseHistory, now: number = Date.now()): number | null {
+  const st = orderStatusView(item, now);
   if (item.status !== "success" || !item.orderId || st.paid || st.closed) return null;
   return getExpirationMs(item);
 }
@@ -340,8 +352,8 @@ function HistoryPage() {
   }, []);
 
   const items = list.data || [];
-  const filtered = useMemo(() => filterAndSortHistory(items, { search, statusFilter, modelFilter, dcFilter, sort }), [items, search, statusFilter, modelFilter, dcFilter, sort]);
-  const statusOptions = useMemo(() => getAvailableStatusOptions(items, statusFilter), [items, statusFilter]);
+  const filtered = useMemo(() => filterAndSortHistory(items, { search, statusFilter, modelFilter, dcFilter, sort }, now), [items, search, statusFilter, modelFilter, dcFilter, sort, now]);
+  const statusOptions = useMemo(() => getAvailableStatusOptions(items, statusFilter, now), [items, statusFilter, now]);
   const modelOptions = useMemo(() => getAvailableModelOptions(items, modelFilter), [items, modelFilter]);
   const dcOptions = useMemo(() => getAvailableDcOptions(items, dcFilter), [items, dcFilter]);
   const [tableRef, wide] = useContainerWide(HISTORY_TABLE_MIN_WIDTH);
@@ -501,7 +513,7 @@ function HistoryPage() {
               </table>
             ) : (
               <div className="divide-y divide-border">
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-1 bg-muted/40 px-4 py-2 text-[11px] font-medium text-muted-foreground">
+                <div className="grid grid-cols-3 items-center gap-x-3 gap-y-1.5 bg-muted/40 px-4 py-2 text-[11px] font-medium text-muted-foreground [&>*]:min-w-0">
                   {modelHeader}
                   {dcHeader}
                   {sortHeader("price", t("history.col.price"))}
@@ -539,12 +551,12 @@ function HistoryPage() {
 
 function HistoryRow({ item, now, onAgain }: { item: PurchaseHistory; now: number; onAgain?: (item: PurchaseHistory) => void }) {
   const { t } = useTranslation();
-  const st = orderStatusView(item);
+  const st = orderStatusView(item, now);
   // 倒计时是"付款窗口":付了、取消了、交付了都不再显示
-  const expirationMs = getCountdownExpirationMs(item);
+  const expirationMs = getCountdownExpirationMs(item, now);
   const showCountdown = expirationMs !== null;
   const remainingMs = expirationMs !== null ? expirationMs - now : 0;
-  const isExpired = showCountdown && remainingMs <= 0;
+  const isExpired = (showCountdown && remainingMs <= 0) || st.labelKey === EXPIRED_STATUS_KEY;
   // 24 小时内进入告警色
   const isUrgent = showCountdown && !isExpired && remainingMs < 24 * 60 * 60 * 1000;
   return (
@@ -557,11 +569,12 @@ function HistoryRow({ item, now, onAgain }: { item: PurchaseHistory; now: number
       </td>
       <td className="px-3 py-3 whitespace-nowrap font-mono text-[12px]">{item.datacenter.toUpperCase()}</td>
       {/* 配置列最宽:第一行配置,第二行周期 · 耗时 · 派发 · 等待,整条记录最多两行 */}
-      <td className="px-3 py-3 w-full max-w-0">
-        <div className="truncate text-[12px] text-foreground/80" title={item.options?.join("\n")}>
-          {item.options && item.options.length > 0 ? describeOptionCodes(item.options) : t("history.defaultOptions")}
+      <td className="px-3 py-3 w-full max-w-0 min-w-[15rem]">
+        <div className="line-clamp-2 break-words text-[12px] leading-snug text-foreground/80" title={item.options && item.options.length > 0 ? describeOptionCodes(item.options) : undefined}>
+          {item.options && item.options.length > 0 ? describeOptionCodesShort(item.options) : t("history.defaultOptions")}
         </div>
-        <div className="mt-1 flex items-center gap-x-3 text-[11px] text-muted-foreground overflow-hidden whitespace-nowrap">
+        {/* 换行而不是裁掉:以前 overflow-hidden 会把「等了 8 天 8 小时」切成半个字 */}
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground whitespace-nowrap">
           <span><OrderDurationLabel value={item.duration} /></span>
           <TimingChip totalMs={item.totalMs} phases={item.timing} />
           <OrderSpeed detectionToWriteUs={item.detectionToWriteUs} prewarmed={item.prewarmed} connectionReused={item.connectionReused} waitMs={item.waitMs} />
@@ -573,9 +586,9 @@ function HistoryRow({ item, now, onAgain }: { item: PurchaseHistory; now: number
       </td>
       <td className="px-3 py-3 whitespace-nowrap">
         {item.status === "success" ? (
-          <Chip tone={st.tone} title={t(st.titleKey)}>
-            {t(st.labelKey)}
-          </Chip>
+          <OrderTrackingButton accountId={item.accountId} orderId={item.orderId}>
+            <Chip tone={st.tone} title={t(st.titleKey)}>{t(st.labelKey)}</Chip>
+          </OrderTrackingButton>
         ) : (
           <Chip tone={item.status === "uncertain" ? "warning" : "danger"}>{t(item.status === "uncertain" ? "history.uncertain" : "history.failed")}</Chip>
         )}
@@ -604,11 +617,11 @@ function HistoryRow({ item, now, onAgain }: { item: PurchaseHistory; now: number
 /** 手机端的订单卡片渲染。跟 HistoryRow 字段一一对应,但堆叠成卡片。 */
 function HistoryCard({ item, now, onAgain }: { item: PurchaseHistory; now: number; onAgain?: (item: PurchaseHistory) => void }) {
   const { t } = useTranslation();
-  const st = orderStatusView(item);
-  const expirationMs = getCountdownExpirationMs(item);
+  const st = orderStatusView(item, now);
+  const expirationMs = getCountdownExpirationMs(item, now);
   const showCountdown = expirationMs !== null;
   const remainingMs = expirationMs !== null ? expirationMs - now : 0;
-  const isExpired = showCountdown && remainingMs <= 0;
+  const isExpired = (showCountdown && remainingMs <= 0) || st.labelKey === EXPIRED_STATUS_KEY;
   const isUrgent = showCountdown && !isExpired && remainingMs < 24 * 60 * 60 * 1000;
   return (
     <div className={`px-4 py-3 space-y-2 ${isExpired ? "opacity-60" : ""}`}>
@@ -619,15 +632,15 @@ function HistoryCard({ item, now, onAgain }: { item: PurchaseHistory; now: numbe
             <AccountChip accountId={item.accountId} />
           </div>
           {item.status === "success" ? (
-            <Chip tone={st.tone} title={t(st.titleKey)}>
-            {t(st.labelKey)}
-          </Chip>
+            <OrderTrackingButton accountId={item.accountId} orderId={item.orderId}>
+              <Chip tone={st.tone} title={t(st.titleKey)}>{t(st.labelKey)}</Chip>
+            </OrderTrackingButton>
           ) : (
             <Chip tone={item.status === "uncertain" ? "warning" : "danger"}>{t(item.status === "uncertain" ? "history.uncertain" : "history.failed")}</Chip>
           )}
         </div>
-        <div className="truncate text-[11px] text-muted-foreground" title={item.options?.join("\n")}>
-          {item.options && item.options.length > 0 ? describeOptionCodes(item.options) : t("history.defaultOptions")}
+        <div className="line-clamp-2 break-words leading-snug text-[11px] text-muted-foreground" title={item.options && item.options.length > 0 ? describeOptionCodes(item.options) : undefined}>
+          {item.options && item.options.length > 0 ? describeOptionCodesShort(item.options) : t("history.defaultOptions")}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
           <span className="whitespace-nowrap"><OrderDurationLabel value={item.duration} /></span>
@@ -654,7 +667,7 @@ function HistoryCard({ item, now, onAgain }: { item: PurchaseHistory; now: numbe
 }
 
 /** 历史表格完整显示所需的最小宽度;不足时改用紧凑列表。 */
-const HISTORY_TABLE_MIN_WIDTH = 940;
+const HISTORY_TABLE_MIN_WIDTH = 1080;
 
 /** 失败原因:点开小卡片看全文,可复制;不再用几秒就消失的提示条 */
 function ErrorDetail({ message, label }: { message: string; label: string }) {

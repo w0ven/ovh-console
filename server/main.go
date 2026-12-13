@@ -30,6 +30,7 @@ import (
 	"github.com/ovh-buy/server/internal/logger"
 	"github.com/ovh-buy/server/internal/monitor"
 	"github.com/ovh-buy/server/internal/netfp"
+	"github.com/ovh-buy/server/internal/orderwatch"
 	"github.com/ovh-buy/server/internal/proxyguard"
 	"github.com/ovh-buy/server/internal/purchase"
 	"github.com/ovh-buy/server/internal/secret"
@@ -951,6 +952,8 @@ func main() {
 			sc.GET("/:service_name/serviceinfo", handlers.GetServiceInfo(state))
 			sc.GET("/:service_name/pricing", handlers.GetServerPricing(state))
 			sc.PUT("/:service_name/serviceinfo/renewal", handlers.UpdateServiceRenewal(state))
+			sc.GET("/:service_name/serviceinfo/renewal-options", handlers.GetRenewalOptions(state))
+			sc.PUT("/:service_name/serviceinfo/renewal-options/:option_id", handlers.EnableOptionAutoRenewal(state))
 
 			// engagement(合同期切换)
 			sc.GET("/:service_name/engagement", handlers.GetEngagement(state))
@@ -1234,6 +1237,7 @@ func main() {
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	queueLoopDone := make(chan struct{})
 	orderStatusDone := make(chan struct{})
+	orderWatchDone := make(chan struct{})
 	warmRegionDone := make(chan struct{})
 	cleanupPairingDone := make(chan struct{})
 	updateCheckDone := make(chan struct{})
@@ -1241,7 +1245,7 @@ func main() {
 	autoBackupDone := make(chan struct{})
 	pollerBootDone := make(chan struct{})
 	tgCmdBootDone := make(chan struct{})
-	registerBackgroundLoops(bgCancel, queueLoopDone, orderStatusDone, warmRegionDone, cleanupPairingDone, updateCheckDone, dbMaintDone, autoBackupDone, pollerBootDone, tgCmdBootDone)
+	registerBackgroundLoops(bgCancel, queueLoopDone, orderStatusDone, orderWatchDone, warmRegionDone, cleanupPairingDone, updateCheckDone, dbMaintDone, autoBackupDone, pollerBootDone, tgCmdBootDone)
 
 	// 预注册可选后台循环（仅在尚未存在时补建 stopped 记录，绝不覆盖已在运行的循环，且持锁读取 VPSCheckInterval）
 	if state.Heartbeats != nil {
@@ -1251,6 +1255,7 @@ func main() {
 		state.Heartbeats.RegisterIfAbsent("server_monitor", mon.CheckInterval(), false)
 		state.Heartbeats.RegisterIfAbsent("vps_monitor", vpsIv, false)
 		state.Heartbeats.RegisterIfAbsent("telegram_poller", telegram.PollTimeoutSeconds+20, false)
+		state.Heartbeats.RegisterIfAbsent(orderwatch.LoopHeartbeatName, orderwatch.PollIntervalSec(), false)
 	}
 
 	go func() {
@@ -1266,6 +1271,13 @@ func main() {
 			return
 		}
 		purchase.OrderStatusLoopWithContext(bgCtx, state)
+	}()
+	go func() {
+		defer close(orderWatchDone)
+		if coord.isShutdownRequested() {
+			return
+		}
+		orderwatch.LoopWithContext(bgCtx, state)
 	}()
 	go func() {
 		defer close(warmRegionDone)
